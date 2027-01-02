@@ -2,7 +2,9 @@
 """
 WORLD OF TANKS: VODKA EDITION
 Пародийная танковая аркада с видом сверху
-Версия: 3.5.0
+Версия: 4.1.0
+ЗИМНИЙ ИВЕНТ «СНЕЖНАЯ СКАЗКА»: пирзумы, батлпасс на 100 уровней, задания,
+ежедневные награды, зимняя карта, «Снежная деревня», ночь и снегопад.
 ОСЕННИЙ ИВЕНТ «ЗОЛОТАЯ ОСЕНЬ»: кленовые листья, облики, батлпасс,
 тыква-танк ТЫКВАМЕН, ежедневные задания и сундуки каждые 10 дней.
 """
@@ -43,7 +45,7 @@ SCREEN_WIDTH = 1366
 SCREEN_HEIGHT = 768
 FPS = 60
 GAME_TITLE = "World of Tanks: Vodka Edition"
-VERSION = "3.5.0"
+VERSION = "4.1.0"
 
 # Цвета
 BLACK = (0, 0, 0)
@@ -2650,7 +2652,7 @@ class Tank:
         # дальше +10% каждую секунду. Никаких ограничений по числу
         # использований — работает на каждый новый пожар/повреждение.
         now_t = time.time()
-        if not self.is_player:
+        if not self.is_player and not getattr(self, "is_remote", False):
             # ---- Пожар ----
             if self.on_fire:
                 if self._ai_fire_repair_tick is None:
@@ -2838,7 +2840,8 @@ class Tank:
                 
         # Поворот башни
         if ModuleType.TURRET not in self.damaged_modules:
-            mouse_x, mouse_y = pygame.mouse.get_pos()
+            aim = getattr(self, "aim_override", None)
+            mouse_x, mouse_y = (0, 0) if aim else pygame.mouse.get_pos()
             # БАГ был: считали мировые координаты курсора так, будто танк
             # всегда в центре экрана. У края карты камера упирается в границу
             # и танк смещается, поэтому башня уводилась в сторону.
@@ -2850,6 +2853,8 @@ class Tank:
                 world_mouse_x = mouse_x + self.x - SCREEN_WIDTH // 2
                 world_mouse_y = mouse_y + self.y - SCREEN_HEIGHT // 2
 
+            if aim:
+                world_mouse_x, world_mouse_y = aim
             target_angle = math.atan2(world_mouse_y - self.y,
                                       world_mouse_x - self.x)
 
@@ -7256,7 +7261,7 @@ class Map:
     def _spawn_pumpkins(self):
         """Ставит несколько анимированных тыкв-светильников в случайных
         свободных местах карты (подальше от баз/зданий)."""
-        rng = random.Random(hash(("pumpkins", self.name)) & 0xFFFFFFFF)
+        rng = random.Random(sum(map(ord, self.name)) * 7919)
         attempts = 0
         placed = 0
         while placed < 8 and attempts < 200:
@@ -8566,7 +8571,8 @@ class Battle:
                     "Cromwell", "Black Prince"]
         tier_high = ["KV-2", "IS-3", "Maus", "Vodka Launcher",
                      "Balalaika Express", "AMX 50 100", "Centurion",
-                     "Grille 15", "СУ-140", "IS-2-II"]
+                     "Grille 15", "СУ-140", "IS-2-II",
+                     "Waffenträger auf E 100"]
 
         # Баланс команд по уровням
         team_compositions = [
@@ -9331,6 +9337,8 @@ class Battle:
         # Тыквы-светильники на осенней карте
         self.map.render_pumpkins(screen, self.camera_offset)
 
+        _render_mines(self, screen)
+
         # Танки (сортировка по Y)
         sorted_tanks = sorted(self.tanks, key=lambda t: t.y)
         for tank in sorted_tanks:
@@ -9346,6 +9354,8 @@ class Battle:
         for particle in effect_particles:
             particle.render(screen, self.camera_offset)
             
+        _render_energy(self, screen)
+
         # UI — передаём цель слежения, чтобы при смерти камера
         # и HUD подстраивались под наблюдаемого союзника.
         follow = self._current_follow_target() or self.player
@@ -9807,7 +9817,7 @@ class MainMenu:
                 if getattr(self, "_autumn_btn_pressed", False):
                     self._autumn_btn_pressed = False
                     if in_autumn:
-                        toggle_autumn()
+                        cycle_map_theme(self._get_pd())
                     return None
                 if getattr(self, "_event_btn_pressed", False):
                     self._event_btn_pressed = False
@@ -9826,60 +9836,64 @@ class MainMenu:
         return None
         
     def render(self, screen):
-        # Осенний градиентный фон (золотисто-оранжевый вверху,
-        # переход в тёмно-коричневый у земли — осеннее небо и земля)
-        for i in range(SCREEN_HEIGHT):
-            t = i / SCREEN_HEIGHT
-            # Верх — тёплое осеннее небо (абрикосовый), низ — тёмно-земляной
-            r = int(120 * (1 - t) + 50 * t)
-            g = int(85 * (1 - t) + 35 * t)
-            b = int(50 * (1 - t) + 25 * t)
-            pygame.draw.line(screen, (r, g, b), (0, i), (SCREEN_WIDTH, i))
+        if get_season() == "autumn":
+            # Осенний градиентный фон (золотисто-оранжевый вверху,
+            # переход в тёмно-коричневый у земли — осеннее небо и земля)
+            for i in range(SCREEN_HEIGHT):
+                t = i / SCREEN_HEIGHT
+                # Верх — тёплое осеннее небо (абрикосовый), низ — тёмно-земляной
+                r = int(120 * (1 - t) + 50 * t)
+                g = int(85 * (1 - t) + 35 * t)
+                b = int(50 * (1 - t) + 25 * t)
+                pygame.draw.line(screen, (r, g, b), (0, i), (SCREEN_WIDTH, i))
 
-        # Падающие кленовые листья (поверх фона, но ПОД заголовком/меню)
-        for L_ in self.leaves:
-            lx, ly = int(L_["x"]), int(L_["y"])
-            sz = int(L_["size"])
-            rot = L_["rot"]
-            col = L_["color"]
-            # Простой «листок» — вращающийся эллипс с заострённым кончиком
-            srf = pygame.Surface((sz * 3, sz * 3), pygame.SRCALPHA)
-            cx_, cy_ = sz * 1.5, sz * 1.5
-            if L_["shape"] == 0:
-                # Кленовый — звезда из 5 треугольников
-                pts = []
-                for k in range(5):
-                    a = k * (2 * math.pi / 5) - math.pi / 2
-                    pts.append((cx_ + math.cos(a) * sz * 1.3,
-                                cy_ + math.sin(a) * sz * 1.3))
-                    a2 = a + math.pi / 5
-                    pts.append((cx_ + math.cos(a2) * sz * 0.5,
-                                cy_ + math.sin(a2) * sz * 0.5))
-                pygame.draw.polygon(srf, col, pts)
-                pygame.draw.polygon(srf, (max(0,col[0]-60),max(0,col[1]-40),
-                                          max(0,col[2]-20)), pts, 1)
-            elif L_["shape"] == 1:
-                # Дуб — волнистый овал
-                pygame.draw.ellipse(srf, col,
-                                    (cx_-sz, cy_-sz*0.7, sz*2, sz*1.4))
-                pygame.draw.ellipse(srf, (max(0,col[0]-60),max(0,col[1]-40),
-                                          max(0,col[2]-20)),
-                                    (cx_-sz, cy_-sz*0.7, sz*2, sz*1.4), 1)
-            else:
-                # Берёза — сердцевидный
-                pygame.draw.circle(srf, col, (cx_-sz//2, cy_), sz*0.8)
-                pygame.draw.circle(srf, col, (cx_+sz//2, cy_), sz*0.8)
-                pygame.draw.polygon(srf, col, [
-                    (cx_ - sz, cy_ + sz//2),
-                    (cx_ + sz, cy_ + sz//2),
-                    (cx_, cy_ + int(sz*1.4)),
-                ])
-            # Короткий «черешок»
-            pygame.draw.line(srf, (80, 50, 20),
-                             (cx_, cy_ - sz), (cx_, cy_ - sz - 4), 2)
-            rot_surf = pygame.transform.rotate(srf, math.degrees(rot))
-            rr = rot_surf.get_rect(center=(lx, ly))
-            screen.blit(rot_surf, rr.topleft)
+            # Падающие кленовые листья (поверх фона, но ПОД заголовком/меню)
+            for L_ in self.leaves:
+                lx, ly = int(L_["x"]), int(L_["y"])
+                sz = int(L_["size"])
+                rot = L_["rot"]
+                col = L_["color"]
+                # Простой «листок» — вращающийся эллипс с заострённым кончиком
+                srf = pygame.Surface((sz * 3, sz * 3), pygame.SRCALPHA)
+                cx_, cy_ = sz * 1.5, sz * 1.5
+                if L_["shape"] == 0:
+                    # Кленовый — звезда из 5 треугольников
+                    pts = []
+                    for k in range(5):
+                        a = k * (2 * math.pi / 5) - math.pi / 2
+                        pts.append((cx_ + math.cos(a) * sz * 1.3,
+                                    cy_ + math.sin(a) * sz * 1.3))
+                        a2 = a + math.pi / 5
+                        pts.append((cx_ + math.cos(a2) * sz * 0.5,
+                                    cy_ + math.sin(a2) * sz * 0.5))
+                    pygame.draw.polygon(srf, col, pts)
+                    pygame.draw.polygon(srf, (max(0,col[0]-60),max(0,col[1]-40),
+                                              max(0,col[2]-20)), pts, 1)
+                elif L_["shape"] == 1:
+                    # Дуб — волнистый овал
+                    pygame.draw.ellipse(srf, col,
+                                        (cx_-sz, cy_-sz*0.7, sz*2, sz*1.4))
+                    pygame.draw.ellipse(srf, (max(0,col[0]-60),max(0,col[1]-40),
+                                              max(0,col[2]-20)),
+                                        (cx_-sz, cy_-sz*0.7, sz*2, sz*1.4), 1)
+                else:
+                    # Берёза — сердцевидный
+                    pygame.draw.circle(srf, col, (cx_-sz//2, cy_), sz*0.8)
+                    pygame.draw.circle(srf, col, (cx_+sz//2, cy_), sz*0.8)
+                    pygame.draw.polygon(srf, col, [
+                        (cx_ - sz, cy_ + sz//2),
+                        (cx_ + sz, cy_ + sz//2),
+                        (cx_, cy_ + int(sz*1.4)),
+                    ])
+                # Короткий «черешок»
+                pygame.draw.line(srf, (80, 50, 20),
+                                 (cx_, cy_ - sz), (cx_, cy_ - sz - 4), 2)
+                rot_surf = pygame.transform.rotate(srf, math.degrees(rot))
+                rr = rot_surf.get_rect(center=(lx, ly))
+                screen.blit(rot_surf, rr.topleft)
+
+        else:
+            _menu_background(self, screen)
 
         # Частицы
         for particle in self.particles:
@@ -9921,7 +9935,7 @@ class MainMenu:
         # Листочки, прилипшие к буквам заголовка (покачиваются
         # от ветра)
         t = time.time()
-        for tl in self.title_leaves:
+        for tl in (self.title_leaves if get_season() == "autumn" else []):
             sway = math.sin(t * 1.8 + tl["phase"]) * 3
             lx = int(title1_rect.centerx + tl["rel_x"] + sway)
             ly = int(title_y + 40 + tl["rel_y"]
@@ -9981,59 +9995,8 @@ class MainMenu:
             text_rect = text.get_rect(center=(SCREEN_WIDTH // 2, item_y))
             screen.blit(text, text_rect)
 
-            # Кнопка 🍂 «Осенняя карта» — справа от «В БОЙ!» (i=0)
             if i == 0:
-                btn = self.autumn_btn_rect
-                btn.w = 44
-                btn.h = 44
-                btn.centery = item_y
-                btn.left = text_rect.right + 18
-                if is_autumn():
-                    bg = (90, 55, 10)
-                    frame = GOLD if self.autumn_btn_hover else (230, 180, 60)
-                    icon_col = GOLD
-                else:
-                    bg = (40, 50, 35)
-                    frame = GOLD if self.autumn_btn_hover else (140, 140, 140)
-                    icon_col = (200, 200, 200)
-                if self.autumn_btn_hover:
-                    bg = (bg[0] + 20, bg[1] + 15, bg[2] + 10)
-                pygame.draw.rect(screen, bg, btn, border_radius=8)
-                pygame.draw.rect(screen, frame, btn, 2, border_radius=8)
-                # Рисуем «листок» — 4 лепестка осеннего листа
-                cx, cy = btn.center
-                # Жилка листа
-                pygame.draw.line(screen, icon_col,
-                                 (cx - 8, cy + 8), (cx + 8, cy - 8), 2)
-                # Лопасти
-                for ang, col in [(-0.5, (220, 120, 30)),
-                                 (-1.7, (200, 70, 20)),
-                                 (1.0, (230, 170, 50)),
-                                 (2.0, (200, 50, 10))]:
-                    lx = cx + int(math.cos(ang) * 8)
-                    ly = cy + int(math.sin(ang) * 8)
-                    pygame.draw.ellipse(screen, col,
-                                        (lx - 7, ly - 5, 14, 10))
-                # Черенок
-                pygame.draw.line(screen, (100, 60, 20),
-                                 (cx + 7, cy - 7), (cx + 11, cy - 12), 2)
-                # Подсказка при наведении
-                if self.autumn_btn_hover:
-                    tip = "Осенняя карта: " + ("ВКЛ" if is_autumn() else "ВЫКЛ")
-                    ts = self.font_small.render(tip, True, WHITE)
-                    tw = ts.get_width() + 16
-                    th = ts.get_height() + 8
-                    tx = btn.centerx - tw // 2
-                    ty = btn.bottom + 6
-                    # Полупрозрачный фон подсказки — через отдельную SRCALPHA-поверхность
-                    tip_bg = pygame.Surface((tw, th), pygame.SRCALPHA)
-                    pygame.draw.rect(tip_bg, (0, 0, 0, 200),
-                                     tip_bg.get_rect(), border_radius=4)
-                    pygame.draw.rect(tip_bg, (*GOLD, 220),
-                                     tip_bg.get_rect(), 1, border_radius=4)
-                    screen.blit(tip_bg, (tx, ty))
-                    ts_rect = ts.get_rect(centerx=btn.centerx, top=ty + 4)
-                    screen.blit(ts, ts_rect)
+                _map_buttons(self, screen, item_y, text_rect)
 
             # Описание
             if i == self.selected_item:
@@ -10069,19 +10032,29 @@ class MainMenu:
                         size=7)
         screen.blit(gold_txt, (44, gy + 5))
 
-        # Кленовые листья 🍁 (ивентовая валюта v3.5.0)
-        leaves_count = pd.get("maple_leaves", 0)
-        leaves_txt = self.font_small.render(f"{leaves_count:,}",
-                                           True, EVENT_LEAF_COLOR_LIGHT)
-        ly = gy + gold_txt.get_height() + 14
-        lbg = pygame.Surface((leaves_txt.get_width() + 36,
-                              leaves_txt.get_height() + 10), pygame.SRCALPHA)
-        lbg.fill((60, 30, 0, 200))
-        screen.blit(lbg, (18, ly))
-        # Иконка листочка
-        _draw_small_maple(screen, 32, ly + leaves_txt.get_height() // 2 + 5,
-                          size=8, color=EVENT_LEAF_COLOR)
-        screen.blit(leaves_txt, (44, ly + 5))
+        if get_season() == "autumn":
+            # Кленовые листья 🍁 (ивентовая валюта v3.5.0)
+            leaves_count = pd.get("maple_leaves", 0)
+            leaves_txt = self.font_small.render(f"{leaves_count:,}",
+                                               True, EVENT_LEAF_COLOR_LIGHT)
+            ly = gy + gold_txt.get_height() + 14
+            lbg = pygame.Surface((leaves_txt.get_width() + 36,
+                                  leaves_txt.get_height() + 10), pygame.SRCALPHA)
+            lbg.fill((60, 30, 0, 200))
+            screen.blit(lbg, (18, ly))
+            # Иконка листочка
+            _draw_small_maple(screen, 32, ly + leaves_txt.get_height() // 2 + 5,
+                              size=8, color=EVENT_LEAF_COLOR)
+            screen.blit(leaves_txt, (44, ly + 5))
+
+        elif get_season() == "winter":
+            py_ = gy + gold_txt.get_height() + 14
+            pt = self.font_small.render(f"{pd.get('pirzums', 0):,}", True, (215, 238, 255))
+            pbg = pygame.Surface((pt.get_width() + 46, pt.get_height() + 10), pygame.SRCALPHA)
+            pbg.fill((10, 30, 70, 210))
+            screen.blit(pbg, (18, py_))
+            draw_pirzum(screen, 34, py_ + pt.get_height() // 2 + 5, 9)
+            screen.blit(pt, (54, py_ + 5))
 
         # Версия
         version_text = self.font_small.render(f"v{VERSION}", True, GRAY)
@@ -11394,6 +11367,7 @@ class LobbyScreen:
             my_id = self.player_data["profile"]["id"]
             my_lb = lobby_my(self.save_file, my_id)
             if (my_lb and my_lb.get("status") == "started"
+                    and (my_lb.get("net") or my_lb.get("host_id") == my_id)
                     and not getattr(self, "_started_already", False)):
                 self._started_already = True
                 self.start_battle_callback(my_lb)
@@ -16434,7 +16408,7 @@ def _open_event_chest(player_data):
     # Облик — не выпадает купленный (leaf_cost>0 которые продаются)
     unowned_skins = [sid for sid, s in SKINS_CATALOG.items()
                      if sid not in player_data.get("owned_skins", [])
-                     and s.get("leaf_cost", 0) == 0]  # только сундучные
+                     and s.get("leaf_cost", 0) == 0 and not s.get("winter")]  # только сундучные
     if unowned_skins and random.random() < 0.55:
         skin_id = random.choice(unowned_skins)
         player_data.setdefault("owned_skins", []).append(skin_id)
@@ -16490,9 +16464,9 @@ class EventScreen:
         if EVENT_GIFT_SKIN and not player_data.get("autumn_gift_claimed"):
             # Выдаём случайный облик из всех (кроме тех, что за листья)
             gift_pool = [sid for sid, s in SKINS_CATALOG.items()
-                         if s.get("leaf_cost", 0) == 0]
+                         if s.get("leaf_cost", 0) == 0 and not s.get("winter")]
             if not gift_pool:
-                gift_pool = list(SKINS_CATALOG.keys())
+                gift_pool = [k for k, v in SKINS_CATALOG.items() if not v.get("winter")]
             chosen = random.choice(gift_pool)
             if chosen not in player_data.setdefault("owned_skins", []):
                 player_data["owned_skins"].append(chosen)
@@ -16658,7 +16632,7 @@ class EventScreen:
 
         # Даты ивента
         dates = self.font_s.render(
-            f"{EVENT_START} — {EVENT_END}  •  2 месяца приключений",
+            f"{EVENT_START} — {EVENT_END}  •  вся осень",
             True, (220, 200, 160))
         screen.blit(dates, dates.get_rect(center=(SCREEN_WIDTH // 2, 90)))
 
@@ -17062,6 +17036,24 @@ class PatchNotesScreen:
     """Экран «Обновления» — лист с блокнотом и записями по версиям,
     открывается из главного меню круглой кнопкой-блокнотом в углу."""
     PATCHES = [
+        {
+            "version": "v4.0.0",
+            "date": "01.12.2026",
+            "author": "BeTFL games",
+            "items": [
+                "СЕЗОНЫ: осенний ивент идёт с 1 сентября по 30 ноября, зимний — с 1 декабря "
+                "по последний день февраля. Вне ивентов меню обычное, без батлпасса.",
+                "ЗИМНИЙ ИВЕНТ: кнопка-снежинка справа сверху. Батлпасс на 100 уровней "
+                "(100 очков за уровень), каждая 10-я награда щедрее, ежедневные награды.",
+                "ЗАДАНИЯ: 15 видов, 5 активных, 10 замен в день. Обычное даёт 25 очков, "
+                "со звёздочкой — 50. Повторяются без ограничений.",
+                "ПИРЗУМЫ и ночная ярмарка: шапочка Деда Мороза, 3 камуфляжа, леденец "
+                "вместо пушки, эмблемы 2026, 2027 и смайлик.",
+                "НОВЫЙ ТАНК: Waffenträger auf E 100 и камуфляж «Леденец» на 50 уровне.",
+                "КАРТЫ: зимняя тема, новая «Снежная деревня», ночь (50%) и снегопад (25%). "
+                "Тема и карта выбираются кнопками возле «В БОЙ!».",
+            ],
+        },
         {
             "version": "v3.5.0",
             "date": "05.09.2026",
@@ -18858,7 +18850,8 @@ class Game:
                 action, data = self.garage.handle_event(event)
                 if action == "select":
                     if data not in self.player_data["owned_tanks"]:
-                        cost = TANK_CONFIGS[data]["cost"]
+                        cost = (float("inf") if TANK_CONFIGS[data].get("battlepass_only")
+                                else TANK_CONFIGS[data]["cost"])
                         if self.player_data["credits"] >= cost:
                             self.player_data["credits"] -= cost
                             self.player_data["owned_tanks"].append(data)
@@ -19629,6 +19622,3507 @@ def pick_profile_dialog(initial_profile=None):
 
     pygame.display.quit()
     return None
+
+
+# ╔══════════════════════════════════════════════════════════════════╗
+# ║  ОБНОВЛЕНИЕ v4.0.0 «ЗИМНЯЯ СКАЗКА»                              ║
+# ║  Сезоны, зимний ивент, пирзумы, задания, батлпасс, косметика     ║
+# ╚══════════════════════════════════════════════════════════════════╝
+import datetime as _wdt
+import copy as _wcopy
+
+# ------------------------------ СЕЗОНЫ ------------------------------
+def game_today():
+    """Сегодняшняя дата. Для проверки можно задать переменную окружения
+    TANKI_DATE=ГГГГ-ММ-ДД (например, TANKI_DATE=2026-10-01)."""
+    forced = os.environ.get("TANKI_DATE")
+    if forced:
+        try:
+            return _wdt.date.fromisoformat(forced)
+        except ValueError:
+            pass
+    return _wdt.date.today()
+
+
+def get_season():
+    """'autumn' — с 1 сентября по 30 ноября, 'winter' — с 1 декабря по
+    последний день февраля, иначе None (обычное меню без ивента)."""
+    m = game_today().month
+    if m in (9, 10, 11):
+        return "autumn"
+    if m in (12, 1, 2):
+        return "winter"
+    return None
+
+
+def season_year():
+    d = game_today()
+    return d.year - 1 if d.month <= 2 else d.year
+
+
+def season_dates():
+    y = season_year()
+    if get_season() == "autumn":
+        return _wdt.date(y, 9, 1), _wdt.date(y, 11, 30)
+    return _wdt.date(y, 12, 1), _wdt.date(y + 1, 3, 1) - _wdt.timedelta(days=1)
+
+
+def _today_str():
+    return game_today().isoformat()
+
+
+# ------------------------------ ПИРЗУМЫ -----------------------------
+def draw_pirzum(screen, cx, cy, size=10):
+    """Пирзум — снежный белый танчик."""
+    s = size
+    edge = (110, 160, 215)
+    white, shade = (248, 252, 255), (196, 220, 244)
+    tr = pygame.Rect(int(cx - s * 1.15), int(cy + s * 0.15), int(s * 2.3), max(3, int(s * 0.65)))
+    pygame.draw.rect(screen, shade, tr, border_radius=int(s * 0.35))
+    pygame.draw.rect(screen, edge, tr, 1, border_radius=int(s * 0.35))
+    for i in (-1, 0, 1):
+        pygame.draw.circle(screen, edge, (int(cx + i * s * 0.65), tr.centery), max(1, int(s * 0.18)))
+    hull = pygame.Rect(int(cx - s), int(cy - s * 0.3), int(s * 2), max(3, int(s * 0.6)))
+    pygame.draw.rect(screen, white, hull, border_radius=2)
+    pygame.draw.rect(screen, edge, hull, 1, border_radius=2)
+    gun = pygame.Rect(int(cx + s * 0.2), int(cy - s * 0.62), int(s * 1.15), max(2, int(s * 0.22)))
+    pygame.draw.rect(screen, white, gun)
+    pygame.draw.rect(screen, edge, gun, 1)
+    dome = pygame.Rect(int(cx - s * 0.65), int(cy - s * 0.9), int(s * 1.15), int(s * 0.75))
+    pygame.draw.ellipse(screen, white, dome)
+    pygame.draw.ellipse(screen, edge, dome, 1)
+    pygame.draw.circle(screen, (255, 255, 255), (int(cx - s * 0.25), int(cy - s * 0.95)), max(1, int(s * 0.18)))
+
+
+def draw_snowflake(screen, cx, cy, r, color=(235, 245, 255), width=1):
+    for i in range(6):
+        a = i * math.pi / 3
+        ex, ey = cx + math.cos(a) * r, cy + math.sin(a) * r
+        pygame.draw.line(screen, color, (cx, cy), (ex, ey), width)
+        if r >= 7:
+            mx, my = cx + math.cos(a) * r * 0.6, cy + math.sin(a) * r * 0.6
+            for d in (-0.7, 0.7):
+                pygame.draw.line(screen, color, (mx, my),
+                                 (mx + math.cos(a + d) * r * 0.35, my + math.sin(a + d) * r * 0.35), width)
+
+
+class Snowfall:
+    """Падающий снег в экранных координатах."""
+    def __init__(self, count=220, w=SCREEN_WIDTH, h=SCREEN_HEIGHT):
+        rng = random.Random(7)
+        self.w, self.h = w, h
+        self.flakes = [[rng.uniform(0, w), rng.uniform(0, h), rng.choice([1, 1, 2, 2, 3]),
+                        rng.uniform(28, 75), rng.uniform(0, 6.28)] for _ in range(count)]
+        self.last = time.time()
+
+    def draw(self, screen):
+        now = time.time()
+        dt = min(0.05, now - self.last)
+        self.last = now
+        for f in self.flakes:
+            f[1] += f[3] * dt * (0.5 + f[2] * 0.3)
+            f[0] += math.sin(now * 1.3 + f[4]) * 18 * dt
+            if f[1] > self.h + 4:
+                f[1] = -4
+                f[0] = random.uniform(0, self.w)
+            pygame.draw.circle(screen, (232, 242, 255), (int(f[0] % self.w), int(f[1])), f[2])
+
+
+def draw_night_sky(screen):
+    for y in range(0, SCREEN_HEIGHT, 4):
+        t = y / SCREEN_HEIGHT
+        pygame.draw.rect(screen, (int(8 + 24 * t), int(12 + 40 * t), int(38 + 62 * t)),
+                         (0, y, SCREEN_WIDTH, 4))
+    rng = random.Random(3)
+    now = time.time()
+    for _ in range(90):
+        x, y = rng.randrange(SCREEN_WIDTH), rng.randrange(330)
+        b = int(160 + 80 * math.sin(now * 2 + x))
+        screen.set_at((x, y), (b, b, min(255, b + 25)))
+    # луна
+    pygame.draw.circle(screen, (236, 240, 220), (1120, 110), 34)
+    pygame.draw.circle(screen, (14, 22, 55), (1135, 100), 30)
+    # сугробы и ёлки у горизонта
+    for i in range(0, SCREEN_WIDTH + 200, 190):
+        pygame.draw.ellipse(screen, (120, 145, 190), (i - 150, SCREEN_HEIGHT - 30, 330, 100))
+    for x in range(35, SCREEN_WIDTH, 112):
+        h = 26 + (x * 7) % 22
+        base = SCREEN_HEIGHT - 10
+        for k in range(3):
+            top = base - h + k * h * 0.22
+            half = 11 + k * 7
+            pygame.draw.polygon(screen, (14, 45, 52), [(x, top), (x - half, top + h * 0.5), (x + half, top + h * 0.5)])
+            pygame.draw.line(screen, (215, 232, 250), (x, top), (x - half * 0.6, top + h * 0.3), 2)
+    for y in range(SCREEN_HEIGHT - 10, SCREEN_HEIGHT, 2):
+        pygame.draw.rect(screen, (165, 188, 225), (0, y, SCREEN_WIDTH, 2))
+
+
+# ------------------------------ КОСМЕТИКА ---------------------------
+CANDY_SKIN_ID = "candy_stripes"
+SKINS_CATALOG.update({
+    "snow_camo": {"name": "Снежный камуфляж", "tank": None, "rarity": "rare", "cost": None,
+                  "description": "Белые и серо-голубые пятна.", "type": "snow_camo",
+                  "leaf_cost": 0, "winter": True},
+    "snowman": {"name": "Снеговик", "tank": None, "rarity": "rare", "cost": None,
+                "description": "Снежная броня, угольки-пуговицы, морковка и веточки.",
+                "type": "snowman", "leaf_cost": 0, "winter": True},
+    "santa_puffer": {"name": "Пуховик Деда Мороза", "tank": None, "rarity": "epic", "cost": None,
+                     "description": "Корпус превращается в красный пуховик с мехом и ремнём.",
+                     "type": "santa_puffer", "leaf_cost": 0, "winter": True},
+    CANDY_SKIN_ID: {"name": "Леденец", "tank": None, "rarity": "epic", "cost": None,
+                    "description": "Весь танк в красно-белую полоску.", "type": "candy",
+                    "leaf_cost": 0, "winter": True},
+})
+ACCESSORIES_CATALOG["santa_hat"] = {
+    "name": "Шапочка Деда Мороза", "subtitle": "Красная, с белым помпоном", "cost": 0,
+    "description": "Праздничная шапка на башню.", "kind": "santa_hat"}
+EMBLEMS_CATALOG.update({
+    "e2026": {"name": "2026", "kind": "year", "text": "2026", "color": (30, 90, 180), "edge": (235, 245, 255)},
+    "e2027": {"name": "2027", "kind": "year", "text": "2027", "color": (190, 35, 45), "edge": (255, 225, 120)},
+    "smiley": {"name": "Смайлик", "kind": "smiley", "color": (255, 214, 0), "edge": (10, 10, 10)},
+})
+
+_base_draw_accessory = draw_accessory
+
+
+def draw_accessory(screen, cx, cy, acc_id, size=16, angle=0.0):
+    if acc_id != "santa_hat":
+        return _base_draw_accessory(screen, cx, cy, acc_id, size=size, angle=angle)
+    s = size
+    red, dark = (210, 30, 40), (130, 10, 20)
+    cone = [(cx - s * 0.85, cy), (cx - s * 0.25, cy - s * 1.25), (cx + s * 0.45, cy - s * 1.35),
+            (cx + s * 1.15, cy - s * 0.75), (cx + s * 0.55, cy - s * 0.85), (cx + s * 0.85, cy)]
+    pygame.draw.polygon(screen, red, cone)
+    pygame.draw.polygon(screen, dark, cone, 2)
+    band = pygame.Rect(int(cx - s), int(cy - s * 0.25), int(s * 2), max(4, int(s * 0.55)))
+    pygame.draw.rect(screen, (245, 247, 252), band, border_radius=int(s * 0.3))
+    for i in range(6):
+        pygame.draw.circle(screen, (255, 255, 255), (int(band.x + 2 + i * (band.w - 4) / 5), band.centery),
+                           max(2, int(s * 0.25)))
+    px, py = cx + s * 1.15, cy - s * 0.65
+    for dx, dy in ((0, 0), (-3, -2), (3, -1), (-2, 3), (2, 3)):
+        pygame.draw.circle(screen, (255, 255, 255), (int(px + dx * s / 14), int(py + dy * s / 14)),
+                           max(2, int(s * 0.28)))
+
+
+_base_draw_emblem = draw_emblem
+_EMBLEM_FONTS = {}
+
+
+def draw_emblem(screen, cx, cy, emblem_id, size=14):
+    info = EMBLEMS_CATALOG.get(emblem_id) or {}
+    kind = info.get("kind")
+    cx, cy = int(cx), int(cy)
+    if kind == "year":
+        fs = max(13, int(size * 1.35))
+        font = _EMBLEM_FONTS.setdefault(fs, pygame.font.Font(None, fs))
+        t = font.render(info["text"], True, info["edge"])
+        r = t.get_rect(center=(cx, cy)).inflate(5, 4)
+        pygame.draw.rect(screen, info["color"], r, border_radius=4)
+        pygame.draw.rect(screen, info["edge"], r, 1, border_radius=4)
+        screen.blit(t, t.get_rect(center=r.center))
+    elif kind == "smiley":
+        pygame.draw.circle(screen, info["color"], (cx, cy), size)
+        pygame.draw.circle(screen, info["edge"], (cx, cy), size, max(1, size // 8))
+        for dx in (-1, 1):
+            pygame.draw.circle(screen, info["edge"], (cx + int(dx * size * 0.36), cy - int(size * 0.25)),
+                               max(1, size // 6))
+        pts = [(cx + math.cos(a / 10) * size * 0.55, cy + math.sin(a / 10) * size * 0.55) for a in range(4, 28)]
+        pygame.draw.lines(screen, info["edge"], False, pts, max(1, size // 7))
+    else:
+        _base_draw_emblem(screen, cx, cy, emblem_id, size=size)
+
+
+def draw_candy_gun(screen, x, y, angle, length, width):
+    """Обычный прямой ствол чуть толще стандартного с текстурой леденца."""
+    ca, sa = math.cos(angle), math.sin(angle)
+    base = width * 0.8
+    half0, half1 = width / 2.0, max(2.0, width / 2.0 - 0.6)
+
+    def pt(d, off):
+        return (x + ca * (base + d) - sa * off, y + sa * (base + d) + ca * off)
+
+    def half(d):
+        return half0 + (half1 - half0) * max(0.0, min(1.0, d / length))
+
+    body = [pt(0, half0), pt(length, half1), pt(length, -half1), pt(0, -half0)]
+    pygame.draw.polygon(screen, (0, 0, 0), [(px, py + 2) for px, py in body])
+    pygame.draw.polygon(screen, (246, 246, 250), body)
+    # косые красные полосы, обрезанные по длине ствола
+    step = max(9.0, width * 1.35)
+    stripe = step * 0.5
+    slant = width * 0.75
+    d = -slant
+    while d < length:
+        quad = [(d, -1), (d + stripe, -1), (d + stripe + slant, 1), (d + slant, 1)]
+        pts = [pt(max(0.0, min(length, q)), side * half(q)) for q, side in quad]
+        pygame.draw.polygon(screen, (214, 28, 46), pts)
+        d += step
+    # объём: блик сверху и тень снизу
+    pygame.draw.line(screen, (255, 255, 255), pt(1, -half0 * 0.45), pt(length - 1, -half1 * 0.45), max(1, width // 5))
+    pygame.draw.line(screen, (150, 60, 75), pt(1, half0 * 0.62), pt(length - 1, half1 * 0.62), 1)
+    pygame.draw.polygon(screen, (95, 15, 28), body, 1)
+    # скруглённое дуло
+    ex, ey = pt(length, 0)
+    r = int(width / 2 + 1)
+    pygame.draw.circle(screen, (214, 28, 46), (int(ex), int(ey)), r)
+    pygame.draw.circle(screen, (246, 246, 250), (int(ex), int(ey)), max(1, int(r * 0.62)))
+    pygame.draw.circle(screen, (60, 10, 20), (int(ex), int(ey)), max(1, int(r * 0.28)))
+    pygame.draw.circle(screen, (95, 15, 28), (int(ex), int(ey)), r, 1)
+
+
+def _camo_pattern(kind, size_px, seed=11):
+    pat = pygame.Surface((size_px, size_px), pygame.SRCALPHA)
+    rng = random.Random(seed)
+    if kind == "candy":
+        pat.fill((250, 248, 250, 255))
+        for i in range(-size_px, size_px * 2, 22):
+            pygame.draw.line(pat, (220, 25, 45, 255), (i, 0), (i - size_px, size_px), 11)
+    else:
+        pat.fill((244, 248, 255, 255))
+        cols = [(178, 196, 216), (140, 160, 184), (215, 228, 242)] if kind == "snow_camo" else [(222, 234, 250)]
+        for _ in range(size_px * size_px // 420):
+            x, y = rng.randrange(size_px), rng.randrange(size_px)
+            col = rng.choice(cols)
+            for _ in range(3):
+                pygame.draw.circle(pat, col, (x + rng.randint(-8, 8), y + rng.randint(-6, 6)), rng.randint(3, 9))
+    return pat
+
+
+_PATTERNS = {}
+
+
+def _tint_with_pattern(layer, kind):
+    """Возвращает узор, обрезанный по силуэту танка и затенённый его деталями."""
+    w = layer.get_width()
+    key = (kind, w)
+    if key not in _PATTERNS:
+        _PATTERNS[key] = _camo_pattern(kind, w)
+    shade = layer.copy()
+    shade.blit(layer, (0, 0), special_flags=pygame.BLEND_RGB_ADD)  # контраст: контуры остаются тёмными
+    shade.fill((80, 80, 80, 0), special_flags=pygame.BLEND_RGBA_ADD)
+    if hasattr(pygame.transform, "grayscale"):
+        shade = pygame.transform.grayscale(shade)
+    out = _PATTERNS[key].copy()
+    out.blit(shade, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
+    alpha = layer.copy()
+    alpha.fill((255, 255, 255, 0), special_flags=pygame.BLEND_RGBA_MAX)
+    out.blit(alpha, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    return out
+
+
+def _local(cx, cy, ang, lx, ly):
+    return (cx + math.cos(ang) * lx - math.sin(ang) * ly, cy + math.sin(ang) * lx + math.cos(ang) * ly)
+
+
+def _draw_winter_details(tank, layer, x, y, skin):
+    s, ha = tank.size, tank.hull_angle
+    tx, ty, ta = tank._get_turret_center(x, y)
+    if skin == "snowman":
+        for lx in (s * 0.95, s * 0.65, -s * 0.8):
+            pygame.draw.circle(layer, (25, 25, 28), [int(v) for v in _local(x, y, ha, lx, 0)], 4)
+        # морковка
+        nose = [_local(tx, ty, ta, s * 0.35, -4), _local(tx, ty, ta, s * 0.95, -9), _local(tx, ty, ta, s * 0.35, -11)]
+        pygame.draw.polygon(layer, (245, 130, 20), nose)
+        for side in (-1, 1):
+            pygame.draw.circle(layer, (25, 25, 28), [int(v) for v in _local(tx, ty, ta, s * 0.15, side * 7 - 4)], 3)
+            a, b = _local(x, y, ha, 0, side * s * 0.65), _local(x, y, ha, -s * 0.3, side * s * 1.35)
+            mid = _local(x, y, ha, -s * 0.18, side * s * 1.05)
+            pygame.draw.line(layer, (100, 65, 30), a, b, 3)
+            pygame.draw.line(layer, (100, 65, 30), mid, _local(x, y, ha, s * 0.15, side * s * 1.3), 2)
+
+
+def _draw_santa_puffer(tank, layer, x, y):
+    """Пуховик: красим только корпус, башню и пушку оставляем."""
+    s, ha = tank.size, tank.hull_angle
+    hl, hw = s * 2.3, s * 1.3
+    puff = pygame.Surface(layer.get_size(), pygame.SRCALPHA)
+    body = [_local(x, y, ha, lx, ly) for lx, ly in
+            ((-hl / 2, -hw / 2), (hl * 0.40, -hw / 2), (hl / 2, -hw * 0.25),
+             (hl / 2, hw * 0.25), (hl * 0.40, hw / 2), (-hl / 2, hw / 2))]
+    pygame.draw.polygon(puff, (205, 28, 40), body)
+    for i in range(-3, 4):  # стёганые «дутые» секции
+        lx = i * hl / 7.5
+        pygame.draw.line(puff, (140, 10, 22), _local(x, y, ha, lx, -hw / 2), _local(x, y, ha, lx, hw / 2), 3)
+        pygame.draw.line(puff, (240, 80, 88), _local(x, y, ha, lx + 5, -hw * 0.38),
+                         _local(x, y, ha, lx + 5, hw * 0.38), 2)
+    # чёрный ремень с золотой пряжкой на корме
+    pygame.draw.line(puff, (20, 20, 20), _local(x, y, ha, -s * 0.72, -hw / 2), _local(x, y, ha, -s * 0.72, hw / 2), 7)
+    buckle = [_local(x, y, ha, -s * 0.72 + a, b) for a, b in ((-6, -8), (6, -8), (6, 8), (-6, 8))]
+    pygame.draw.polygon(puff, (250, 200, 40), buckle, 3)
+    # белый мех по краям
+    for i in range(len(body)):
+        ax, ay = body[i]
+        bx, by = body[(i + 1) % len(body)]
+        n = max(2, int(math.hypot(bx - ax, by - ay) // 6))
+        for k in range(n):
+            pygame.draw.circle(puff, (246, 248, 252), (int(ax + (bx - ax) * k / n), int(ay + (by - ay) * k / n)), 4)
+    # вырез под башню
+    tx, ty, _ = tank._get_turret_center(x, y)
+    pygame.draw.circle(puff, (0, 0, 0, 0), (int(tx), int(ty)), int(s * 0.62))
+    alpha = layer.copy()
+    alpha.fill((255, 255, 255, 0), special_flags=pygame.BLEND_RGBA_MAX)
+    puff.blit(alpha, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    layer.blit(puff, (0, 0))
+
+
+def _wrap_body_render(name):
+    base = getattr(Tank, name)
+
+    def render_body(self, screen, x, y, color, shadow_offset):
+        skin = SKINS_CATALOG.get(self.equipped_skin or "", {})
+        winter = skin.get("type") if skin.get("winter") else None
+        candy = getattr(self, "equipped_gun", None) == "candy_cane"
+
+        def body(surf, bx, by):
+            self._candy_geom = None
+            self._candy_drawn = False
+            custom = CUSTOM_BODIES.get(self.config.get("unique_visual"))
+            if custom:
+                custom(self, surf, bx, by, color)
+            else:
+                base(self, surf, bx, by, color, shadow_offset)
+
+        if winter:
+            w = int(self.size * 8)
+            layer = pygame.Surface((w, w), pygame.SRCALPHA)
+            c = w // 2
+            body(layer, c, c)
+            geom = self._candy_geom
+            if winter == "santa_puffer":
+                _draw_santa_puffer(self, layer, c, c)
+            else:
+                layer.blit(_tint_with_pattern(layer, winter), (0, 0))
+            _draw_winter_details(self, layer, c, c, winter)
+            screen.blit(layer, (x - c, y - c))
+            if geom:
+                geom = (geom[0] + x - c, geom[1] + y - c) + geom[2:]
+        else:
+            body(screen, x, y)
+            geom = self._candy_geom
+        if candy and not getattr(self, "_candy_drawn", False):
+            if not geom:
+                tx, ty, ta = self._get_turret_center(x, y)
+                geom = (tx, ty, ta, 48 + self.tier * 2, 8)
+            gx, gy, ang, length, thick = geom
+            draw_candy_gun(screen, gx, gy, ang, length, max(7, thick + 2))
+
+    setattr(Tank, name, render_body)
+
+
+_base_render_gun = Tank.render_gun
+
+
+def _render_gun_w(self, screen, x, y, length, thickness, use_hull_angle=False,
+                  triangle_muzzle=False, angle=None):
+    if getattr(self, "equipped_gun", None) == "candy_cane":
+        a = angle if angle is not None else (self.hull_angle if use_hull_angle else self.turret_angle)
+        self._candy_geom = (x, y, a, length, thickness)
+        self._candy_drawn = False
+        # без зимнего облика рисуем сразу — слои как у обычной пушки
+        if not SKINS_CATALOG.get(self.equipped_skin or "", {}).get("winter"):
+            draw_candy_gun(screen, x, y, a, length, max(7, thickness + 2))
+            self._candy_drawn = True
+        return
+    _base_render_gun(self, screen, x, y, length, thickness, use_hull_angle=use_hull_angle,
+                     triangle_muzzle=triangle_muzzle, angle=angle)
+
+
+Tank.render_gun = _render_gun_w
+for _n in ("render_light_tank", "render_medium_tank", "render_heavy_tank",
+           "render_td", "render_arty", "render_spg"):
+    _wrap_body_render(_n)
+
+# ------------------------------ НОВЫЙ ТАНК --------------------------
+WAFFLE = "Waffenträger auf E 100"
+TANK_CONFIGS[WAFFLE] = {
+    "type": TankType.TD, "nation": Nation.GERMANY, "tier": 9,
+    "hp": 850, "armor": 30, "armor_front": 40, "armor_side": 25, "armor_rear": 20,
+    "speed": 40, "rotation_speed": 30, "turret_rotation": 28,
+    "damage": 200, "penetration": 205, "reload": 12.0,
+    "view_range": 420, "camo": 0.28, "cost": 0, "battlepass_only": True,
+    "description": "«Вафля» — лёгкая самоходка с вращающейся башней.",
+    "shell_types": [ShellType.AP, ShellType.APCR, ShellType.HE],
+    "crew_skills": ["camo", "snapshot"], "rotating_turret_td": True,
+    "unique_visual": "waffle", "turret_offset_back": 0.42, "ai_face_target": True,
+}
+
+
+def _render_waffle(tank, screen, x, y, color):
+    s, ha, ta = tank.size, tank.hull_angle, tank.turret_angle
+    hl, hw = s * 2.5, s * 1.2
+    dark = tuple(max(0, c - 45) for c in color[:3])
+    light = tuple(min(255, c + 35) for c in color[:3])
+    hull = [_local(x, y, ha, lx, ly) for lx, ly in
+            ((-hl / 2, -hw / 2), (hl * 0.32, -hw / 2), (hl / 2, -hw * 0.22),
+             (hl / 2, hw * 0.22), (hl * 0.32, hw / 2), (-hl / 2, hw / 2))]
+    pygame.draw.polygon(screen, color, hull)
+    pygame.draw.polygon(screen, BLACK, hull, 2)
+    tank.render_tracks(screen, x, y, int(hl), int(hw))
+    for i in range(4):  # жалюзи на моторном отсеке
+        lx = s * 0.35 + i * 6
+        pygame.draw.line(screen, dark, _local(x, y, ha, lx, -hw * 0.25), _local(x, y, ha, lx, hw * 0.25), 2)
+    off = s * tank.config["turret_offset_back"]
+    tx, ty = x - math.cos(ha) * off, y - math.sin(ha) * off
+
+    def box(grow=0, lift=0):
+        return [_local(tx, ty - lift, ta, lx, ly) for lx, ly in
+                ((s * 0.55 + grow, -s * 0.34), (s * 0.55 + grow, s * 0.34), (-s * 0.1, s * 0.62 + grow),
+                 (-s * 0.75 - grow, s * 0.55 + grow), (-s * 0.75 - grow, -s * 0.55 - grow),
+                 (-s * 0.1, -s * 0.62 - grow))]
+
+    pygame.draw.polygon(screen, dark, box(1))
+    top = box(-3, 6)
+    pygame.draw.polygon(screen, light, top)
+    pygame.draw.polygon(screen, BLACK, box(1), 2)
+    pygame.draw.polygon(screen, BLACK, top, 1)
+    # «вафельная» решётка открытой рубки
+    for i in range(-2, 2):
+        pygame.draw.line(screen, dark, _local(tx, ty - 6, ta, i * s * 0.22, -s * 0.45),
+                         _local(tx, ty - 6, ta, i * s * 0.22, s * 0.45), 2)
+    for j in (-1, 0, 1):
+        pygame.draw.line(screen, dark, _local(tx, ty - 6, ta, -s * 0.62, j * s * 0.25),
+                         _local(tx, ty - 6, ta, s * 0.3, j * s * 0.25), 2)
+    tank.render_gun(screen, tx, ty - 5, int(s * 1.75), 7)
+
+
+_base_turret_center = Tank._get_turret_center
+
+
+def _turret_center_w(self, sx, sy):
+    if self.config.get("unique_visual") == "waffle":
+        off = self.size * self.config["turret_offset_back"]
+        return sx - math.cos(self.hull_angle) * off, sy - math.sin(self.hull_angle) * off - 5, self.turret_angle
+    return _base_turret_center(self, sx, sy)
+
+
+Tank._get_turret_center = _turret_center_w
+
+# ---------- косметика у танка игрока + снежные выстрелы ----------
+_base_tank_init = Tank.__init__
+
+
+def _tank_init_w(self, tank_name, x, y, team=0, is_player=False, player_data=None):
+    _base_tank_init(self, tank_name, x, y, team=team, is_player=is_player, player_data=player_data)
+    self.equipped_gun = None
+    self._candy_geom = None
+    self.killed_types = []
+    if is_player and player_data is not None:
+        self.equipped_gun = player_data.get("equipped_gun_skins", {}).get(tank_name)
+
+
+Tank.__init__ = _tank_init_w
+
+_base_take_damage = Tank.take_damage
+
+
+def _take_damage_w(self, damage, attacker=None):
+    was = self.destroyed
+    _base_take_damage(self, damage, attacker)
+    if (not was and self.destroyed and attacker is not None and attacker is not self
+            and attacker.team != self.team):
+        attacker.killed_types.append(self.tank_type)
+
+
+Tank.take_damage = _take_damage_w
+
+SNOW_COLORS = [(40, 110, 235), (120, 200, 255), (255, 255, 255), (235, 245, 255)]
+_CANDY_TANKS = []
+
+_base_spawn_shell = Tank._spawn_shell
+
+
+def _spawn_shell_w(self, angle_offset=0.0):
+    shell = _base_spawn_shell(self, angle_offset)
+    if getattr(self, "equipped_gun", None) == "candy_cane":
+        shell.color = (150, 215, 255)
+    return shell
+
+
+Tank._spawn_shell = _spawn_shell_w
+
+_base_muzzle = ParticleSystem.create_muzzle_flash
+
+
+def _muzzle_w(self, pos, direction):
+    snowy = any(math.hypot(pos[0] - t.x, pos[1] - t.y) < 70 for t in _CANDY_TANKS)
+    if not snowy:
+        return _base_muzzle(self, pos, direction)
+    ang = math.atan2(direction[1], direction[0])
+    for _ in range(34):
+        a, sp = ang + random.uniform(-0.4, 0.4), random.uniform(180, 520)
+        self.particles.append(Particle((pos[0] + math.cos(ang) * 45, pos[1] + math.sin(ang) * 45),
+                                       [math.cos(a) * sp, math.sin(a) * sp],
+                                       random.choice(SNOW_COLORS), random.uniform(0.18, 0.45), 6, fade=True))
+    for _ in range(8):
+        a, sp = ang + random.uniform(-0.6, 0.6), random.uniform(40, 100)
+        self.particles.append(Particle(pos, [math.cos(a) * sp, math.sin(a) * sp],
+                                       (205, 228, 255), 1.2, 9, -20))
+
+
+ParticleSystem.create_muzzle_flash = _muzzle_w
+
+
+# ------------------------------ ЗАДАНИЯ -----------------------------
+# key: (текст, мин, макс, шаг, звезда)
+WINTER_TASKS = {
+    "kills":        ("Уничтожить {n} единиц техники противника", 5, 8, 1, False),
+    "damage":       ("Нанести {n} урона", 3000, 5000, 500, False),
+    "hits":         ("Попасть по врагам {n} раз", 20, 35, 5, False),
+    "shots":        ("Сделать {n} выстрелов", 30, 50, 5, False),
+    "wins":         ("Одержать {n} победы", 2, 4, 1, False),
+    "battles":      ("Провести {n} боя(ев)", 3, 6, 1, False),
+    "distance":     ("Проехать {n} метров", 6000, 12000, 1000, False),
+    "blocked":      ("Заблокировать бронёй {n} урона", 400, 1000, 100, False),
+    "survive":      ("Выжить в {n} боях", 2, 3, 1, False),
+    "heavy_kills":  ("Уничтожить {n} тяжёлых танка", 2, 3, 1, False),
+    "medium_kills": ("Уничтожить {n} средних танка", 2, 4, 1, False),
+    "big_battle":   ("Нанести {n} урона за один бой", 1200, 2000, 100, False),
+    "star_kills":   ("Уничтожить {n} единиц техники", 12, 16, 1, True),
+    "star_damage":  ("Нанести {n} урона", 9000, 12000, 1000, True),
+    "star_alive":   ("Победить и выжить {n} раза", 3, 4, 1, True),
+}
+TASK_POINTS = 25
+TASK_PIRZUMS_NORMAL = (2, 3)
+TASK_PIRZUMS_STAR = 4
+MAX_REPLACES = 10
+ACTIVE_TASKS = 5
+BP_LEVELS = 100
+BP_LEVEL_POINTS = 100
+
+
+def _new_task(exclude):
+    kind = random.choice([k for k in WINTER_TASKS if k not in exclude])
+    _, lo, hi, step, _star = WINTER_TASKS[kind]
+    return {"kind": kind, "target": random.randrange(lo, hi + 1, step), "progress": 0,
+            "pirz": TASK_PIRZUMS_STAR if _star else random.randint(*TASK_PIRZUMS_NORMAL)}
+
+
+def task_pirzums(t):
+    if t.get("pirz") not in (2, 3, 4):  # задания из старых сохранений
+        t["pirz"] = TASK_PIRZUMS_STAR if task_star(t) else random.randint(*TASK_PIRZUMS_NORMAL)
+    return t["pirz"]
+
+
+def task_text(t):
+    return WINTER_TASKS[t["kind"]][0].format(n=t["target"])
+
+
+def task_star(t):
+    return WINTER_TASKS[t["kind"]][4]
+
+
+def winter_data(pd):
+    """Зимний прогресс текущего сезона (пирзумы и покупки хранятся отдельно и не сгорают)."""
+    sid = season_year()
+    w = pd.get("winter")
+    if not isinstance(w, dict) or w.get("season") != sid:
+        w = pd["winter"] = {"season": sid, "points": 0, "claimed": [], "tasks": [],
+                            "replace_date": "", "replaces": 0, "daily_date": "", "daily_index": 0, "log": []}
+    while len(w["tasks"]) < ACTIVE_TASKS:
+        w["tasks"].append(_new_task({t["kind"] for t in w["tasks"]}))
+    if w["replace_date"] != _today_str():
+        w["replace_date"], w["replaces"] = _today_str(), 0
+    pd.setdefault("pirzums", 0)
+    return w
+
+
+def replace_task(pd, idx):
+    w = winter_data(pd)
+    if w["replaces"] >= MAX_REPLACES:
+        return False
+    w["tasks"][idx] = _new_task({t["kind"] for t in w["tasks"]})
+    w["replaces"] += 1
+    return True
+
+
+def bp_level(w):
+    return min(BP_LEVELS, w["points"] // BP_LEVEL_POINTS)
+
+
+def apply_winter_battle(pd, battle):
+    """Начисляет прогресс заданий после боя. Возвращает список сообщений."""
+    w = winter_data(pd)
+    p = battle.player
+    won = battle.winner == 0
+    alive = not p.destroyed
+    dmg = int(p.damage_dealt)
+    add = {
+        "kills": p.kills, "damage": dmg, "hits": p.shots_hit, "shots": p.shots_fired,
+        "wins": int(won), "battles": 1, "distance": int(p.distance_traveled),
+        "blocked": int(p.damage_blocked), "survive": int(alive),
+        "heavy_kills": p.killed_types.count(TankType.HEAVY),
+        "medium_kills": p.killed_types.count(TankType.MEDIUM),
+        "star_kills": p.kills, "star_damage": dmg, "star_alive": int(won and alive),
+    }
+    before = bp_level(w)
+    msgs, done = [], 0
+    for i, t in enumerate(list(w["tasks"])):
+        if t["kind"] == "big_battle":
+            t["progress"] = max(t["progress"], dmg)
+        else:
+            t["progress"] += add.get(t["kind"], 0)
+        if t["progress"] >= t["target"]:
+            star = task_star(t)
+            pts = TASK_POINTS * (2 if star else 1)
+            w["points"] += pts
+            pd["pirzums"] += task_pirzums(t)
+            done += 1
+            w["log"] = ([f"{task_text(t)}  +{pts} очков"] + w["log"])[:5]
+            w["tasks"][i] = _new_task({x["kind"] for x in w["tasks"]})
+    pirz = 3 + p.kills + (3 if won else 0)
+    pd["pirzums"] += pirz
+    msgs.append(f"+{pirz} пирзумов")
+    if done:
+        msgs.append(f"Заданий выполнено: {done}")
+    if bp_level(w) > before:
+        msgs.append(f"Новый уровень батлпасса: {bp_level(w)}! Заберите награду в меню ивента")
+    return msgs
+
+
+# ------------------------------ НАГРАДЫ -----------------------------
+def bp_reward(level):
+    if level == 100:
+        return {"gold": 500, "silver": 100000, "pirzums": 300}
+    if level == 50:
+        return {"tank": WAFFLE, "skin": CANDY_SKIN_ID, "pirzums": 100}
+    if level % 10 == 0:
+        return {"pirzums": 80, "silver": 10000, "gold": 50}
+    return [{"silver": 2000}, {"pirzums": 12}, {"silver": 3000}, {"pirzums": 18}, {"gold": 10}][level % 5]
+
+
+DAILY_REWARDS = [{"silver": 3000}, {"pirzums": 25}, {"silver": 5000}, {"pirzums": 35},
+                 {"gold": 25}, {"pirzums": 45}, {"gold": 50, "pirzums": 100}]
+
+
+def give_reward(pd, rw):
+    pd["credits"] = pd.get("credits", 0) + rw.get("silver", 0)
+    pd["gold"] = pd.get("gold", 0) + rw.get("gold", 0)
+    pd["pirzums"] = pd.get("pirzums", 0) + rw.get("pirzums", 0)
+    for key, store in (("tank", "owned_tanks"), ("skin", "owned_skins")):
+        if rw.get(key) and rw[key] not in pd.setdefault(store, []):
+            pd[store].append(rw[key])
+
+
+def reward_text(rw):
+    parts = []
+    if rw.get("tank"):
+        parts.append("Танк «Вафля»")
+    if rw.get("skin"):
+        parts.append("Камуфляж «Леденец»")
+    if rw.get("pirzums"):
+        parts.append(f"{rw['pirzums']} пирзумов")
+    if rw.get("silver"):
+        parts.append(f"{rw['silver']} серебра")
+    if rw.get("gold"):
+        parts.append(f"{rw['gold']} золота")
+    return parts
+
+
+def claim_bp(pd, level):
+    w = winter_data(pd)
+    if level > bp_level(w) or level in w["claimed"]:
+        return False
+    w["claimed"].append(level)
+    give_reward(pd, bp_reward(level))
+    return True
+
+
+def claim_daily(pd):
+    w = winter_data(pd)
+    if w["daily_date"] == _today_str():
+        return False
+    give_reward(pd, DAILY_REWARDS[w["daily_index"] % 7])
+    w["daily_date"] = _today_str()
+    w["daily_index"] += 1
+    return True
+
+
+def winter_unclaimed(pd):
+    w = winter_data(pd)
+    return (bp_level(w) - len(w["claimed"])) + (w["daily_date"] != _today_str())
+
+
+# ------------------------------ МАГАЗИН -----------------------------
+# (тип, id, название, цена в пирзумах)
+WINTER_SHOP = [
+    ("accessory", "santa_hat", "Шапочка Деда Мороза", 150),
+    ("skin", "snow_camo", "Снежный камуфляж", 200),
+    ("skin", "snowman", "Камуфляж «Снеговик»", 300),
+    ("skin", "santa_puffer", "Пуховик Деда Мороза", 450),
+    ("gun", "candy_cane", "Леденец вместо пушки", 350),
+    ("emblem", "e2026", "Эмблема «2026»", 70),
+    ("emblem", "e2027", "Эмблема «2027»", 70),
+    ("emblem", "smiley", "Эмблема «Смайлик»", 60),
+]
+_ITEM_STORE = {"accessory": ("owned_accessories", "equipped_accessories"),
+               "skin": ("owned_skins", "equipped_skins"),
+               "gun": ("owned_gun_skins", "equipped_gun_skins"),
+               "emblem": ("owned_emblems", "equipped_emblems")}
+
+
+def shop_click(pd, kind, item_id, cost):
+    """Покупка; если уже куплено — надеть/снять на выбранном танке."""
+    owned_key, eq_key = _ITEM_STORE[kind]
+    owned = pd.setdefault(owned_key, [])
+    if item_id not in owned:
+        if pd.get("pirzums", 0) < cost:
+            return False
+        pd["pirzums"] -= cost
+        owned.append(item_id)
+        return True
+    tank = pd.get("selected_tank")
+    eq = pd.setdefault(eq_key, {})
+    if eq.get(tank) == item_id:
+        eq.pop(tank)
+    else:
+        eq[tank] = item_id
+    return True
+
+
+def render_tank_sprite(tank_name, skin=None, acc=None, gun=None, emblem=None,
+                       box=240, turret=-0.35, hull=0.0):
+    """Танк с косметикой на прозрачной поверхности (для превью).
+    hull — поворот корпуса (радианы), turret задаётся относительно него."""
+    t = Tank(tank_name, 0, 0)
+    t.is_player = True
+    t.equipped_skin, t.equipped_gun = skin, gun
+    t.hull_angle, t.turret_angle = hull, hull + turret
+    nation = {Nation.USSR: (70, 100, 70), Nation.GERMANY: (100, 100, 100), Nation.USA: (80, 100, 80),
+              Nation.FRANCE: (70, 70, 120), Nation.VODKA: (139, 69, 19), Nation.BRITAIN: (90, 110, 90),
+              Nation.JAPAN: (110, 90, 70), Nation.CZECHOSLOVAKIA: (120, 100, 60)}
+    color = tuple(t.config.get("custom_color") or nation.get(t.nation, GRAY))
+    old = {"pumpkin_paint": (200, 90, 20), "autumn_camo": (140, 95, 35), "maple_paint": (210, 110, 25),
+           "harvest": (110, 75, 45), "frost": (180, 195, 210), "ghost": (180, 200, 230)}
+    color = old.get(SKINS_CATALOG.get(skin or "", {}).get("type"), color)
+    surf = pygame.Surface((box, box), pygame.SRCALPHA)
+    c = box // 2
+    draw = {TankType.LIGHT: t.render_light_tank, TankType.MEDIUM: t.render_medium_tank,
+            TankType.HEAVY: t.render_heavy_tank, TankType.TD: t.render_td,
+            TankType.ARTY: t.render_arty, TankType.SPG: t.render_spg}[t.tank_type]
+    draw(surf, c, c, color, 3)
+    if emblem:
+        draw_emblem(surf, c - t.size * 0.7, c, emblem, size=8)
+    if acc:
+        tx, ty, ta = t._get_turret_center(c, c)
+        draw_accessory(surf, tx, ty, acc, size=max(8, int(t.size * 0.32)), angle=ta)
+    return surf
+
+# ------------------------- КАРТЫ: ЗИМА И ДЕРЕВНЯ --------------------
+VILLAGE = "Снежная деревня"
+MAP_CHOICES = [("random", "Случайная карта"), ("field", "Прохоровка"), ("village", VILLAGE)]
+THEMES = [("standard", "Стандартная"), ("autumn", "Осенняя"), ("winter", "Зимняя")]
+NIGHT_CHANCE = 0.5
+SNOW_CHANCE = 0.25
+
+WINTER_PALETTE = dict(SUMMER_PALETTE)
+WINTER_PALETTE.update({
+    "grass_base": (220, 230, 242), "grass_spot": (205, 218, 236), "grass_blade": (235, 242, 252),
+    "grass_blade_shadow": (170, 188, 210), "bush_dark": (120, 150, 165), "bush_light": (200, 218, 232),
+    "bush_ground": (190, 208, 228), "flower": (245, 250, 255), "tree_crown_dark": (30, 75, 70),
+    "tree_crown_light": (55, 105, 95), "tree_foliage": [(220, 232, 245), (60, 110, 95), (240, 246, 255)],
+})
+# Флаг «сейчас рисуется зимняя карта»
+_WINTER_RENDER = [False]
+_base_palette = current_palette
+
+
+def current_palette():
+    return WINTER_PALETTE if _WINTER_RENDER[0] else _base_palette()
+
+
+def get_map_theme(pd):
+    theme = pd.get("map_theme")
+    if theme in ("standard", "autumn", "winter"):
+        return theme
+    return get_season() or "standard"
+
+
+def cycle_map_theme(pd):
+    ids = [t[0] for t in THEMES]
+    pd["map_theme"] = ids[(ids.index(get_map_theme(pd)) + 1) % len(ids)]
+    set_autumn(pd["map_theme"] == "autumn")
+
+
+def cycle_map_choice(pd):
+    ids = [c[0] for c in MAP_CHOICES]
+    cur = pd.get("map_choice", "random")
+    pd["map_choice"] = ids[(ids.index(cur) + 1) % len(ids)] if cur in ids else "random"
+
+
+def _clear_zones(m):
+    return [p for pts in m.spawn_points.values() for p in pts] + [(m.width // 2, m.height // 2)]
+
+
+def _generate_village(m):
+    rng = random.Random(random.random())
+    cols, rows = m.width // 50, m.height // 50
+    m.terrain = [[TerrainType.GROUND for _ in range(cols)] for _ in range(rows)]
+    m.obstacles = []
+    # каменные дорожки: главная улица, переулки и тропа к пруду
+    for x in range(8, cols - 8):
+        for dy in (0, 1):
+            m.terrain[rows // 2 - 1 + dy][x] = TerrainType.ROAD
+    for y in range(10, rows - 10):
+        m.terrain[y][cols // 2] = TerrainType.ROAD
+    for x in range(16, 30):
+        m.terrain[17][x] = TerrainType.ROAD
+    for y in range(17, rows // 2):
+        m.terrain[y][16] = TerrainType.ROAD
+    for x in range(30, 46):
+        m.terrain[43][x] = TerrainType.ROAD
+    # водоём (не замерзает)
+    pcx, pcy, rx, ry = 2130, 830, 270, 180
+    m.pond = (pcx, pcy, rx, ry)
+    for gy in range(rows):
+        for gx in range(cols):
+            if ((gx * 50 + 25 - pcx) / rx) ** 2 + ((gy * 50 + 25 - pcy) / ry) ** 2 <= 1:
+                m.terrain[gy][gx] = TerrainType.WATER
+    spawn_distance = 200
+    t1, t2 = [], []
+    for i in range(5):
+        t1.append((spawn_distance + (i % 2) * 80, 300 + i * 70))
+        t2.append((m.width - spawn_distance - (i % 2) * 80, m.height - 300 - i * 70))
+    for i in range(5):
+        t1.append((350 + i * 70, spawn_distance + (i % 2) * 80))
+        t2.append((m.width - 350 - i * 70, m.height - spawn_distance - (i % 2) * 80))
+    m.spawn_points = {"team1": t1, "team2": t2}
+    m.capture_zones = [
+        {"x": m.width // 2 - 150, "y": m.height // 2 - 150, "width": 300, "height": 300,
+         "team": -1, "progress": 0, "name": "Площадь"},
+        {"x": 500, "y": m.height // 2 - 100, "width": 200, "height": 200, "team": -1,
+         "progress": 0, "name": "Западная околица"},
+        {"x": m.width - 700, "y": m.height // 2 - 100, "width": 200, "height": 200, "team": -1,
+         "progress": 0, "name": "Восточная околица"}]
+    m.strategic_points = []
+
+    def free(x, y, w, h, gap=55):
+        if x < 60 or y < 60 or x + w > m.width - 60 or y + h > m.height - 60:
+            return False
+        for px, py in _clear_zones(m):
+            if x - 120 < px < x + w + 120 and y - 120 < py < y + h + 120:
+                return False
+        for o in m.obstacles:
+            if x < o.x + o.width + gap and x + w + gap > o.x and y < o.y + o.height + gap and y + h + gap > o.y:
+                return False
+        for gy in range(int(y // 50), int((y + h) // 50) + 1):
+            for gx in range(int(x // 50), int((x + w) // 50) + 1):
+                if m.terrain[gy][gx] in (TerrainType.ROAD, TerrainType.WATER):
+                    return False
+        return True
+
+    def add(x, y, w, h, otype, destructible, style=None, hp=None):
+        o = Obstacle(x, y, w, h, otype, destructible)
+        o.style = style
+        if hp:
+            o.hp = o.max_hp = hp
+        m.obstacles.append(o)
+
+    # деревенские каменные дома вдоль улиц
+    for x, y in ((820, 1280), (1040, 1270), (1260, 1285), (1680, 1270), (1900, 1285), (2120, 1270),
+                 (830, 1610), (1060, 1620), (1290, 1610), (1690, 1625), (1920, 1610), (2130, 1620),
+                 (1300, 760), (1310, 980), (1600, 700), (1590, 950), (1290, 1900), (1610, 1880),
+                 (1300, 2150), (1620, 2130), (950, 700), (1900, 2030)):
+        w, h = rng.choice([(120, 90), (140, 100), (110, 100)])
+        if free(x, y, w, h, 30):
+            add(x, y, w, h, "building", True, "stone", 600)
+    for count, size_range, otype, destr, style in ((18, (80, 130), "rock", False, "boulder"),
+                                                   (45, (45, 60), "tree", True, None)):
+        placed = tries = 0
+        while placed < count and tries < 900:
+            tries += 1
+            size = rng.randint(*size_range)
+            x, y = rng.randint(100, m.width - 220), rng.randint(100, m.height - 220)
+            if free(x, y, size, size, 60):
+                add(x, y, size, size, otype, destr, style)
+                placed += 1
+
+
+_base_generate_map = Map.generate_map
+
+
+def _generate_map_w(self):
+    if self.name == VILLAGE:
+        _generate_village(self)
+    else:
+        _base_generate_map(self)
+
+
+Map.generate_map = _generate_map_w
+
+_base_map_init = Map.__init__
+
+
+def _map_init_w(self, name, size=(3000, 3000), autumn=False, winter=False):
+    self.pond = None
+    self.lamps = []
+    self.night = False
+    self.winter = winter or name == VILLAGE
+    self._ground = None
+    _base_map_init(self, name, size, autumn and not self.winter)
+    if self.winter:
+        self._spawn_pumpkins()  # позиции для снеговиков
+    if name == VILLAGE:
+        cy = self.height // 2
+        for x in range(520, self.width - 400, 260):
+            self.lamps.append((x, cy - 72 if (x // 260) % 2 else cy + 72))
+        for y in (620, 880, 1130, 1950, 2200, 2450):
+            self.lamps.append((self.width // 2 + 72, y))
+        self.lamps += [(1830, 700), (1830, 1000), (2430, 720), (2430, 1000), (800, 850), (1150, 850)]
+
+
+Map.__init__ = _map_init_w
+
+
+def _build_winter_ground(m):
+    surf = pygame.Surface((m.width, m.height))
+    rng = random.Random(5)
+    surf.fill((220, 230, 242))
+    for _ in range(1300):
+        x, y = rng.randrange(m.width), rng.randrange(m.height)
+        c = rng.choice([(212, 223, 238), (228, 236, 247), (234, 242, 250)])
+        pygame.draw.ellipse(surf, c, (x, y, rng.randint(40, 140), rng.randint(20, 70)))
+    for _ in range(5000):
+        surf.set_at((rng.randrange(m.width), rng.randrange(m.height)), (255, 255, 255))
+    cells = [(x, y, t) for y, row in enumerate(m.terrain) for x, t in enumerate(row) if t != TerrainType.GROUND]
+    for x, y, t in cells:
+        px, py = x * 50, y * 50
+        if t == TerrainType.ROAD and m.name == VILLAGE:
+            surf.fill((185, 192, 205), (px, py, 50, 50))
+            for i in range(3):
+                for j in range(3):
+                    g = rng.randint(105, 150)
+                    r = (px + i * 17 + rng.randint(0, 3), py + j * 17 + rng.randint(0, 3), 14, 13)
+                    pygame.draw.ellipse(surf, (g, g + 5, g + 14), r)
+                    pygame.draw.arc(surf, (232, 240, 250), r, 0.4, 2.6, 2)
+        elif t == TerrainType.ROAD:
+            surf.fill((158, 158, 165), (px, py, 50, 50))
+            for _ in range(7):
+                pygame.draw.circle(surf, rng.choice([(138, 132, 132), (190, 198, 212)]),
+                                   (px + rng.randrange(50), py + rng.randrange(50)), rng.randint(2, 6))
+        elif t != TerrainType.WATER:
+            col = {TerrainType.SAND: (208, 204, 196), TerrainType.MUD: (150, 140, 138),
+                   TerrainType.VODKA_SPILL: (190, 178, 232), TerrainType.BUSHES: (190, 208, 228),
+                   TerrainType.SWAMP: (140, 165, 165)}.get(t, (215, 225, 238))
+            for _ in range(5):
+                pygame.draw.circle(surf, col, (px + rng.randint(5, 45), py + rng.randint(5, 45)), rng.randint(12, 24))
+            if t == TerrainType.BUSHES:
+                for _ in range(4):
+                    bx, by = px + rng.randint(8, 42), py + rng.randint(8, 42)
+                    pygame.draw.circle(surf, (75, 115, 110), (bx, by), 11)
+                    pygame.draw.circle(surf, (238, 245, 255), (bx - 3, by - 4), 7)
+    water = [(x * 50, y * 50) for x, y, t in cells if t == TerrainType.WATER]
+    for px, py in water:
+        pygame.draw.circle(surf, (245, 249, 255), (px + 25, py + 25), 43)
+    for px, py in water:
+        pygame.draw.circle(surf, (38, 90, 140), (px + 25, py + 25), 35)
+    for px, py in water:
+        surf.fill((38, 90, 140), (px, py, 50, 50))
+    m.water_cells = water
+    return surf
+
+
+_base_render_terrain = Map.render_terrain
+
+
+def _render_terrain_w(self, screen, camera_offset):
+    _WINTER_RENDER[0] = self.winter
+    if not self.winter:
+        return _base_render_terrain(self, screen, camera_offset)
+    if self._ground is None:
+        self._ground = _build_winter_ground(self)
+    cam = (int(camera_offset[0]), int(camera_offset[1]))
+    screen.blit(self._ground, (-cam[0], -cam[1]))
+    now = time.time()
+    for px, py in self.water_cells:  # живая вода
+        sx, sy = px - cam[0], py - cam[1]
+        if -50 < sx < SCREEN_WIDTH and -50 < sy < SCREEN_HEIGHT:
+            ox = math.sin(now * 1.4 + px * 0.05 + py * 0.03) * 7
+            pygame.draw.arc(screen, (90, 160, 210), (sx + 10 + ox, sy + 18, 26, 10), 0.3, 2.8, 2)
+
+
+Map.render_terrain = _render_terrain_w
+
+GARLAND_COLORS = [(255, 60, 60), (70, 255, 110), (80, 160, 255), (255, 220, 60), (255, 110, 230)]
+
+
+def _garland_points(o, sx, sy):
+    pts = []
+    n = max(4, o.width // 18)
+    for i in range(n + 1):
+        pts.append((sx - 8 + (o.width + 16) * i / n, sy + 5 + math.sin(i / n * math.pi * 3) ** 2 * 7))
+        pts.append((sx - 6 + (o.width + 12) * i / n, sy + o.height - 5 + math.sin(i / n * math.pi * 3) ** 2 * 6))
+    return pts
+
+
+def _draw_garland(screen, o, sx, sy):
+    pts = _garland_points(o, sx, sy)
+    for half in (pts[0::2], pts[1::2]):
+        pygame.draw.lines(screen, (30, 70, 40), False, half, 2)
+    phase = int(time.time() * 2.5)
+    for i, p in enumerate(pts):
+        base = GARLAND_COLORS[(i // 2) % len(GARLAND_COLORS)]
+        on = ((i // 2) + phase) % 3 != 0
+        col = base if on else tuple(c // 3 for c in base)
+        pygame.draw.circle(screen, col, (int(p[0]), int(p[1])), 4 if on else 3)
+        if on:
+            pygame.draw.circle(screen, (255, 255, 255), (int(p[0]) - 1, int(p[1]) - 1), 1)
+
+
+def _draw_stone_house(screen, o, x, y):
+    w, h = o.width, o.height
+    pygame.draw.rect(screen, (112, 114, 124), (x, y, w, h))
+    rng = random.Random(int(o.x * 7 + o.y))
+    for row in range(0, h, 14):
+        cx = x - rng.randint(0, 12)
+        while cx < x + w:
+            bw = rng.randint(16, 28)
+            g = rng.randint(100, 155)
+            r = pygame.Rect(cx, y + row, bw - 2, 12).clip((x, y, w, h))
+            if r.w > 2:
+                pygame.draw.rect(screen, (g, g, g + 10), r, border_radius=4)
+            cx += bw
+    # снежная двускатная крыша
+    roof = pygame.Rect(x - 8, y - 6, w + 16, int(h * 0.6))
+    pygame.draw.rect(screen, (244, 248, 255), roof, border_radius=14)
+    pygame.draw.rect(screen, (205, 220, 242), (roof.x, roof.centery, roof.w, roof.h // 2),
+                     border_bottom_left_radius=14, border_bottom_right_radius=14)
+    pygame.draw.line(screen, (175, 195, 225), (roof.x + 10, roof.centery), (roof.right - 10, roof.centery), 3)
+    pygame.draw.rect(screen, (140, 155, 185), roof, 2, border_radius=14)
+    pygame.draw.rect(screen, (105, 95, 95), (x + w - 34, y + 2, 18, 20))
+    pygame.draw.rect(screen, (250, 252, 255), (x + w - 37, y - 2, 24, 8), border_radius=3)
+    for wx in (x + 14, x + w - 34):
+        pygame.draw.rect(screen, (255, 208, 110), (wx, y + h - 15, 20, 11))
+        pygame.draw.rect(screen, (70, 45, 30), (wx, y + h - 15, 20, 11), 2)
+    pygame.draw.rect(screen, (90, 55, 35), (x + w // 2 - 8, y + h - 17, 16, 17))
+
+
+def _draw_boulder(screen, o, x, y):
+    cx, cy = o._shape_cache["center"]
+    dx, dy = x - o.x, y - o.y
+    pts = [(px + dx, py + dy) for px, py in o._shape_cache["points"]]
+    pygame.draw.polygon(screen, (60, 70, 95), [(px + 7, py + 9) for px, py in pts])
+    pygame.draw.polygon(screen, (118, 130, 152), pts)
+    pygame.draw.polygon(screen, (60, 68, 88), pts, 3)
+    cap = [(cx + dx + (px - dx - cx) * 0.78, cy + dy + (py - dy - cy) * 0.68 - o.height * 0.12) for px, py in pts]
+    pygame.draw.polygon(screen, (240, 246, 255), cap)
+    for px, py in cap[::2]:
+        pygame.draw.circle(screen, (240, 246, 255), (int(px), int(py)), o.width // 11)
+    pygame.draw.circle(screen, (255, 255, 255), (int(cx + dx - o.width * 0.12), int(cy + dy - o.height * 0.25)),
+                       o.width // 8)
+
+
+_base_obstacle_render = Obstacle.render
+
+
+def _obstacle_render_w(self, screen, camera_offset):
+    if not _WINTER_RENDER[0] or self.destroyed:
+        return _base_obstacle_render(self, screen, camera_offset)
+    x, y = int(self.x - camera_offset[0]), int(self.y - camera_offset[1])
+    style = getattr(self, "style", None)
+    if style == "boulder":
+        return _draw_boulder(screen, self, x, y)
+    if style == "stone":
+        _draw_stone_house(screen, self, x, y)
+        return _draw_garland(screen, self, x, y)
+    _base_obstacle_render(self, screen, camera_offset)
+    w, h = self.width, self.height
+    if self.type == "building":
+        pygame.draw.rect(screen, (242, 247, 255), (x - 8, y - 12, w + 16, 20), border_radius=10)
+        for i in range(0, w, 22):
+            pygame.draw.circle(screen, (242, 247, 255), (x + i + 10, y + 7), 6 + (i // 22) % 2 * 3)
+        _draw_garland(screen, self, x, y)
+    elif self.type == "tree":
+        for ox, oy, r in ((0.35, 0.28, 0.22), (0.66, 0.42, 0.17), (0.4, 0.65, 0.13)):
+            pygame.draw.circle(screen, (238, 245, 255), (int(x + w * ox), int(y + h * oy)), max(4, int(w * r)))
+    else:
+        pygame.draw.rect(screen, (240, 246, 255), (x - 2, y - 4, w + 4, max(8, h // 4)), border_radius=6)
+
+
+Obstacle.render = _obstacle_render_w
+
+
+def _draw_snowman(screen, sx, sy, s):
+    pygame.draw.ellipse(screen, (150, 170, 200), (sx - s, sy + s * 0.5, s * 2.3, s * 0.8))
+    for dy, r in ((s * 0.35, s * 0.85), (-s * 0.55, s * 0.62), (-s * 1.3, s * 0.45)):
+        pygame.draw.circle(screen, (250, 252, 255), (int(sx), int(sy + dy)), int(r))
+        pygame.draw.circle(screen, (135, 160, 195), (int(sx), int(sy + dy)), int(r), 1)
+    hy = sy - s * 1.3
+    for dx in (-1, 1):
+        pygame.draw.circle(screen, (20, 20, 25), (int(sx + dx * s * 0.17), int(hy - s * 0.1)), 2)
+        pygame.draw.line(screen, (95, 60, 30), (sx + dx * s * 0.55, sy - s * 0.6),
+                         (sx + dx * s * 1.35, sy - s * 1.15), 2)
+    pygame.draw.polygon(screen, (245, 130, 20), [(sx, hy - 1), (sx + s * 0.65, hy + 3), (sx, hy + 5)])
+    pygame.draw.rect(screen, (210, 35, 45), (sx - s * 0.5, sy - s * 0.98, s, 5))
+    pygame.draw.rect(screen, (45, 55, 80), (sx - s * 0.3, sy - s * 2.15, s * 0.6, s * 0.5))
+    pygame.draw.rect(screen, (45, 55, 80), (sx - s * 0.48, sy - s * 1.72, s * 0.96, 3))
+
+
+_base_render_pumpkins = Map.render_pumpkins
+
+
+def _render_pumpkins_w(self, screen, camera_offset):
+    if not self.winter:
+        return _base_render_pumpkins(self, screen, camera_offset)
+    for pk in self.pumpkins:
+        sx, sy = pk["x"] - camera_offset[0], pk["y"] - camera_offset[1]
+        if -60 < sx < SCREEN_WIDTH + 60 and -60 < sy < SCREEN_HEIGHT + 60:
+            _draw_snowman(screen, sx, sy, pk["size"])
+    for lx, ly in self.lamps:
+        sx, sy = int(lx - camera_offset[0]), int(ly - camera_offset[1])
+        if -60 < sx < SCREEN_WIDTH + 60 and -60 < sy < SCREEN_HEIGHT + 90 and self.night:
+            pygame.draw.rect(screen, (35, 38, 48), (sx - 3, sy - 40, 6, 42))
+            pygame.draw.rect(screen, (35, 38, 48), (sx - 9, sy - 55, 18, 17), border_radius=3)
+            pygame.draw.rect(screen, (255, 214, 120), (sx - 6, sy - 52, 12, 11))
+            pygame.draw.polygon(screen, (245, 249, 255), [(sx - 11, sy - 54), (sx, sy - 64), (sx + 11, sy - 54)])
+
+
+Map.render_pumpkins = _render_pumpkins_w
+
+# ------------------------------ НОЧЬ И СНЕГ -------------------------
+_LIGHTS = {}
+_LIGHT_SCALE = 4              # карта освещения считается в 1/4 разрешения
+NIGHT_AMBIENT = (66, 78, 122)
+
+
+def _smooth_surface(size, func):
+    """Серая маска size×size с плавной функцией яркости func(nx, ny) -> 0..1.
+    Лёгкий шум (дизеринг) убирает ступеньки 8-битного цвета."""
+    rng = random.Random(size)
+    buf = bytearray(size * size * 3)
+    half = (size - 1) / 2
+    i = 0
+    for y in range(size):
+        ny = (y - half) / half
+        for x in range(size):
+            v = func((x - half) / half, ny) * 255
+            v = int(v + rng.random() - 0.5) if v > 0.5 else 0
+            buf[i] = buf[i + 1] = buf[i + 2] = max(0, min(255, v))
+            i += 3
+    return pygame.image.frombuffer(bytes(buf), (size, size), "RGB").copy()
+
+
+def _radial_falloff(nx, ny):
+    d2 = nx * nx + ny * ny
+    return (1 - d2) ** 2 if d2 < 1 else 0.0
+
+
+def _light(radius, color):
+    """Мягкое круглое пятно света без колец и резкой границы."""
+    key = (radius, color)
+    if key not in _LIGHTS:
+        if "radial" not in _LIGHTS:
+            _LIGHTS["radial"] = _smooth_surface(128, _radial_falloff)
+        s = pygame.transform.smoothscale(_LIGHTS["radial"], (radius * 2, radius * 2))
+        s.fill(color, special_flags=pygame.BLEND_RGB_MULT)
+        _LIGHTS[key] = s
+    return _LIGHTS[key]
+
+
+def _cone_falloff(nx, ny):
+    # конус фары смотрит вправо, вершина — в центре левого края
+    x = (nx + 1) / 2
+    d = math.hypot(x, ny * 0.5)
+    if d >= 1 or x <= 0:
+        return 0.0
+    a = abs(math.atan2(ny * 0.5, x)) / 0.52
+    if a >= 1:
+        return 0.0
+    return (1 - a * a) ** 2 * (1 - d) ** 1.2 * min(1.0, d * 5)
+
+
+def _headlight(angle):
+    """Конус фары, повёрнутый на angle (кэш с шагом 4°)."""
+    step = int(round(math.degrees(angle) / 4.0)) % 90
+    key = ("cone", step)
+    if key not in _LIGHTS:
+        if "cone" not in _LIGHTS:
+            base = _smooth_surface(128, _cone_falloff)
+            base.fill((96, 90, 72), special_flags=pygame.BLEND_RGB_MULT)
+            _LIGHTS["cone"] = pygame.transform.smoothscale(base, (460 // _LIGHT_SCALE, 460 // _LIGHT_SCALE))
+        _LIGHTS[key] = pygame.transform.rotate(_LIGHTS["cone"], -step * 4)
+    return _LIGHTS[key]
+
+
+def render_night(battle, screen):
+    m, cam = battle.map, battle.camera_offset
+    k = _LIGHT_SCALE
+    dark = pygame.Surface((SCREEN_WIDTH // k + 2, SCREEN_HEIGHT // k + 2))
+    dark.fill(NIGHT_AMBIENT)
+
+    def add(wx, wy, radius, color):
+        sx, sy = wx - cam[0], wy - cam[1]
+        if -radius < sx < SCREEN_WIDTH + radius and -radius < sy < SCREEN_HEIGHT + radius:
+            r = radius // k
+            dark.blit(_light(r, color), (int(sx / k) - r, int(sy / k) - r), special_flags=pygame.BLEND_RGB_ADD)
+
+    visible = [o for o in m.obstacles
+               if o.type == "building" and not o.destroyed
+               and -300 < o.x - cam[0] < SCREEN_WIDTH + 200 and -300 < o.y - cam[1] < SCREEN_HEIGHT + 200]
+    now = time.time()
+    for o in visible:  # гирлянды — мягкое, медленно переливающееся свечение
+        for i, col in enumerate(((0.15, 0.05), (0.85, 0.05), (0.15, 0.95), (0.85, 0.95))):
+            f = now * 0.5 + i
+            a, b = GARLAND_COLORS[int(f) % len(GARLAND_COLORS)], GARLAND_COLORS[(int(f) + 1) % len(GARLAND_COLORS)]
+            t = f - int(f)
+            c = tuple(int((a[n] * (1 - t) + b[n] * t) * 0.13) for n in range(3))
+            add(o.x + o.width * col[0], o.y + o.height * col[1], 130, c)
+        add(o.x + o.width / 2, o.y + o.height, 120, (40, 30, 16))
+    for lx, ly in m.lamps:
+        add(lx, ly - 10, 290, (104, 84, 50))
+    for t in battle.tanks:
+        if t.destroyed:
+            continue
+        if t is battle.player:
+            add(t.x, t.y, 300, (74, 74, 82))
+            cone = _headlight(t.turret_angle)
+            cx = t.x + math.cos(t.turret_angle) * 230 - cam[0]
+            cy = t.y + math.sin(t.turret_angle) * 230 - cam[1]
+            dark.blit(cone, cone.get_rect(center=(int(cx / k), int(cy / k))), special_flags=pygame.BLEND_RGB_ADD)
+        else:
+            add(t.x, t.y, 150, (40, 40, 50))
+        if t.on_fire:
+            flick = 0.9 + 0.1 * math.sin(now * 7 + t.x)
+            add(t.x, t.y, 220, (int(170 * flick), int(90 * flick), int(30 * flick)))
+    for sh in battle.shells:
+        add(sh.pos[0], sh.pos[1], 100, (110, 92, 62))
+    for a, b, _ttl in getattr(battle, "bolts", []):
+        add((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, 200, (80, 140, 190))
+    light = pygame.transform.smoothscale(dark, (dark.get_width() * k, dark.get_height() * k))
+    screen.blit(light, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
+    # светящиеся объекты поверх темноты
+    for o in visible:
+        _draw_garland(screen, o, int(o.x - cam[0]), int(o.y - cam[1]))
+    for lx, ly in m.lamps:
+        sx, sy = int(lx - cam[0]), int(ly - cam[1])
+        if -40 < sx < SCREEN_WIDTH + 40 and -40 < sy < SCREEN_HEIGHT + 90:
+            screen.blit(_light(34, (80, 60, 28)), (sx - 34, sy - 80), special_flags=pygame.BLEND_RGB_ADD)
+            pygame.draw.rect(screen, (255, 232, 160), (sx - 6, sy - 52, 12, 11), border_radius=3)
+    for px, py in getattr(m, "water_cells", []):  # вода сверкает
+        sx, sy = px - cam[0], py - cam[1]
+        if -50 < sx < SCREEN_WIDTH and -50 < sy < SCREEN_HEIGHT:
+            for n in range(2):
+                seed = px * 31 + py * 17 + n * 101
+                glint = math.sin(now * 2.2 + seed)
+                if glint > 0.78:
+                    gx, gy = int(sx + 6 + seed % 37), int(sy + 6 + (seed // 7) % 37)
+                    r = int(2 + (glint - 0.78) * 14)
+                    pygame.draw.line(screen, (215, 240, 255), (gx - r, gy), (gx + r, gy), 1)
+                    pygame.draw.line(screen, (215, 240, 255), (gx, gy - r), (gx, gy + r), 1)
+
+
+_base_battle_init = Battle.__init__
+
+
+def _battle_init_w(self, mode, selected_tank, map_name="Прохоровка", player_data=None, autumn=None):
+    pd = player_data or {}
+    theme = get_map_theme(pd)
+    set_autumn(theme == "autumn")
+    if map_name == "Прохоровка":
+        choice = pd.get("map_choice", "random")
+        if choice == "village" or (choice == "random" and random.random() < 0.5):
+            map_name = VILLAGE
+    winter = theme == "winter" or map_name == VILLAGE
+    global Map
+    real_map = Map
+
+    def make_map(name, autumn=False):
+        return real_map(name, autumn=autumn, winter=winter)
+
+    Map = make_map
+    try:
+        _base_battle_init(self, mode, selected_tank, map_name, player_data=player_data, autumn=autumn)
+    finally:
+        Map = real_map
+    self.map.night = winter and random.random() < NIGHT_CHANCE
+    self.snow = Snowfall(260) if winter and random.random() < SNOW_CHANCE else None
+    _CANDY_TANKS[:] = [self.player] if self.player.equipped_gun == "candy_cane" else []
+    _WINTER_RENDER[0] = self.map.winter
+    base_hud = self.ui.render_hud
+
+    def hud(screen, *args, **kwargs):
+        if self.map.night:
+            render_night(self, screen)
+        if self.snow:
+            self.snow.draw(screen)
+        base_hud(screen, *args, **kwargs)
+        if self.map.winter and self.battle_time < 8:
+            font = pygame.font.Font(None, 30)
+            text = f"{self.map.name}  •  {'ночь' if self.map.night else 'день'}" + ("  •  снегопад" if self.snow else "")
+            t = font.render(text, True, (235, 245, 255))
+            r = t.get_rect(center=(SCREEN_WIDTH // 2, 96))
+            pygame.draw.rect(screen, (15, 25, 55), r.inflate(24, 12), border_radius=8)
+            screen.blit(t, r)
+
+    self.ui.render_hud = hud
+
+
+Battle.__init__ = _battle_init_w
+
+# ------------------------- ЭКРАН ЗИМНЕГО ИВЕНТА ---------------------
+def _panel(screen, rect, fill=(16, 28, 62, 225), edge=(120, 175, 240), radius=10, width=2):
+    s = pygame.Surface(rect.size, pygame.SRCALPHA)
+    pygame.draw.rect(s, fill, s.get_rect(), border_radius=radius)
+    pygame.draw.rect(s, edge, s.get_rect(), width, border_radius=radius)
+    screen.blit(s, rect.topleft)
+
+
+class WinterEventScreen:
+    TABS = ["Задания", "Батлпасс", "Награды дня", "Магазин"]
+
+    def __init__(self, player_data, save_callback=None, on_close=None):
+        self.player_data = player_data
+        self.save = save_callback or (lambda: None)
+        self.on_close = on_close or (lambda: None)
+        self.fonts = {s: pygame.font.Font(None, s) for s in (52, 32, 26, 22, 19)}
+        self.tab = 0
+        self.snow = Snowfall(230)
+        self.buttons = []
+        self.mouse = (0, 0)
+        self.message, self.message_time = "", 0.0
+        w = winter_data(player_data)
+        self.page = min(9, len([l for l in w["claimed"] if l]) // 10)
+        self._previews = {}
+        self.save()
+
+    def update(self, dt):
+        self.message_time = max(0.0, self.message_time - dt)
+        if get_season() != "winter":
+            self.on_close()
+
+    def handle_event(self, event):
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+                self.on_close()
+            elif event.key == pygame.K_TAB:
+                self.tab = (self.tab + 1) % len(self.TABS)
+        elif event.type == pygame.MOUSEMOTION:
+            self.mouse = event.pos
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for rect, action in list(self.buttons):
+                if rect.collidepoint(event.pos):
+                    action()
+                    return
+
+    def _say(self, text):
+        self.message, self.message_time = text, 3.0
+
+    def _text(self, screen, text, size, color, **pos):
+        t = self.fonts[size].render(text, True, color)
+        r = t.get_rect(**pos)
+        screen.blit(t, r)
+        return r
+
+    def _button(self, screen, rect, label, action, enabled=True, color=(40, 120, 200), size=22):
+        hover = enabled and rect.collidepoint(self.mouse)
+        col = tuple(min(255, c + 35) for c in color) if hover else color
+        pygame.draw.rect(screen, col if enabled else (55, 62, 82), rect, border_radius=8)
+        pygame.draw.rect(screen, (220, 238, 255) if enabled else (100, 108, 130), rect, 2, border_radius=8)
+        self._text(screen, label, size, WHITE if enabled else (150, 158, 178), center=rect.center)
+        if enabled:
+            self.buttons.append((rect, action))
+
+    def render(self, screen):
+        self.buttons = []
+        pd = self.player_data
+        w = winter_data(pd)
+        draw_night_sky(screen)
+        self.snow.draw(screen)
+        start, end = season_dates()
+        self._text(screen, "ЗИМНИЙ ИВЕНТ «СНЕЖНАЯ СКАЗКА»", 52, (215, 236, 255), center=(SCREEN_WIDTH // 2, 42))
+        self._text(screen, f"{start:%d.%m.%Y} — {end:%d.%m.%Y}   •   осталось дней: {(end - game_today()).days + 1}",
+                   22, (160, 190, 235), center=(SCREEN_WIDTH // 2, 76))
+        self._button(screen, pygame.Rect(20, 20, 130, 40), "< Назад", self.on_close)
+        _panel(screen, pygame.Rect(SCREEN_WIDTH - 180, 18, 160, 46))
+        draw_pirzum(screen, SCREEN_WIDTH - 148, 41, 14)
+        self._text(screen, f"{pd.get('pirzums', 0)}", 32, WHITE, midleft=(SCREEN_WIDTH - 118, 42))
+        x = SCREEN_WIDTH // 2 - 398
+        daily_ready = w["daily_date"] != _today_str()
+        bp_ready = bp_level(w) - len(w["claimed"])
+        for i, name in enumerate(self.TABS):
+            r = pygame.Rect(x + i * 202, 98, 190, 40)
+            self._button(screen, r, name, lambda i=i: setattr(self, "tab", i),
+                         color=(60, 150, 225) if i == self.tab else (28, 48, 100), size=26)
+            if (i == 1 and bp_ready) or (i == 2 and daily_ready):
+                pygame.draw.circle(screen, (235, 60, 70), (r.right - 4, r.y + 2), 11)
+                self._text(screen, str(bp_ready) if i == 1 else "!", 19, WHITE, center=(r.right - 4, r.y + 2))
+        # шкала батлпасса
+        lvl = bp_level(w)
+        have = w["points"] - lvl * BP_LEVEL_POINTS if lvl < BP_LEVELS else BP_LEVEL_POINTS
+        bar = pygame.Rect(333, 156, 700, 16)
+        pygame.draw.rect(screen, (18, 30, 66), bar, border_radius=8)
+        pygame.draw.rect(screen, (125, 205, 255), (bar.x, bar.y, int(bar.w * have / BP_LEVEL_POINTS), bar.h),
+                         border_radius=8)
+        pygame.draw.rect(screen, (220, 238, 255), bar, 1, border_radius=8)
+        self._text(screen, f"Уровень {lvl}/{BP_LEVELS}", 26, WHITE, midright=(bar.x - 16, bar.centery))
+        self._text(screen, f"{have}/{BP_LEVEL_POINTS} очков", 26, WHITE, midleft=(bar.right + 16, bar.centery))
+        (self._tasks, self._battlepass, self._daily, self._shop)[self.tab](screen, w)
+        if self.message_time > 0:
+            r = pygame.Rect(0, 0, self.fonts[26].size(self.message)[0] + 40, 40)
+            r.center = (SCREEN_WIDTH // 2, SCREEN_HEIGHT - 20)
+            _panel(screen, r, fill=(20, 60, 50, 240), edge=(140, 255, 190))
+            self._text(screen, self.message, 26, WHITE, center=r.center)
+
+    # ---------- задания ----------
+    def _tasks(self, screen, w):
+        left = MAX_REPLACES - w["replaces"]
+        self._text(screen, f"Активные задания (повторяются без ограничений)   •   замен сегодня осталось: "
+                   f"{left}/{MAX_REPLACES}", 26, (200, 225, 255), center=(SCREEN_WIDTH // 2, 196))
+
+        def swap(i):
+            if replace_task(self.player_data, i):
+                self.save()
+                self._say("Задание заменено")
+
+        for i, t in enumerate(w["tasks"]):
+            r = pygame.Rect(183, 215 + i * 84, 1000, 74)
+            star = task_star(t)
+            _panel(screen, r, edge=(255, 210, 80) if star else (120, 175, 240))
+            tx = r.x + 18
+            if star:
+                pts = [(r.x + 30 + math.cos(-math.pi / 2 + k * math.pi / 5) * (14 if k % 2 == 0 else 6),
+                        r.y + 24 + math.sin(-math.pi / 2 + k * math.pi / 5) * (14 if k % 2 == 0 else 6))
+                       for k in range(10)]
+                pygame.draw.polygon(screen, (255, 212, 60), pts)
+                tx += 34
+            self._text(screen, task_text(t), 32, WHITE, topleft=(tx, r.y + 12))
+            bar = pygame.Rect(r.x + 18, r.y + 48, 520, 12)
+            pygame.draw.rect(screen, (8, 14, 36), bar, border_radius=6)
+            pygame.draw.rect(screen, (255, 205, 70) if star else (120, 200, 255),
+                             (bar.x, bar.y, int(bar.w * min(1, t["progress"] / t["target"])), bar.h),
+                             border_radius=6)
+            self._text(screen, f"{min(t['progress'], t['target'])}/{t['target']}", 22, WHITE,
+                       midleft=(bar.right + 10, bar.centery))
+            mul = 2 if star else 1
+            self._text(screen, f"+{TASK_POINTS * mul} очков", 32, (255, 222, 120) if star else (170, 225, 255),
+                       midright=(r.right - 270, r.centery))
+            draw_pirzum(screen, r.right - 235, r.centery, 10)
+            self._text(screen, f"+{task_pirzums(t)}", 26, WHITE, midleft=(r.right - 216, r.centery))
+            self._button(screen, pygame.Rect(r.right - 160, r.y + 18, 140, 38), "Заменить",
+                         lambda i=i: swap(i), enabled=left > 0)
+        self._text(screen, "Прогресс начисляется после боя; выполненное задание сразу даёт очки и сменяется новым.",
+                   22, (175, 200, 240), center=(SCREEN_WIDTH // 2, 648))
+        for k, line in enumerate(w["log"][:3]):
+            self._text(screen, "Выполнено: " + line, 19, (150, 240, 180), center=(SCREEN_WIDTH // 2, 670 + k * 18))
+
+    # ---------- батлпасс ----------
+    def _battlepass(self, screen, w):
+        lvl = bp_level(w)
+
+        def claim(level):
+            if claim_bp(self.player_data, level):
+                self.save()
+                self._say("Получено: " + ", ".join(reward_text(bp_reward(level))))
+
+        def claim_all():
+            n = sum(claim_bp(self.player_data, l) for l in range(1, bp_level(w) + 1))
+            if n:
+                self.save()
+                self._say(f"Забрано наград: {n}")
+
+        for k in range(10):
+            level = self.page * 10 + k + 1
+            r = pygame.Rect(103 + (k % 5) * 234, 192 + (k // 5) * 206, 222, 194)
+            rw = bp_reward(level)
+            special = level % 10 == 0
+            reached, got = level <= lvl, level in w["claimed"]
+            _panel(screen, r, fill=(58, 46, 22, 235) if special else (16, 28, 62, 225),
+                   edge=(255, 210, 80) if special else ((140, 220, 255) if reached else (70, 95, 140)),
+                   width=3 if special else 2)
+            self._text(screen, f"Уровень {level}", 26, (255, 225, 130) if special else WHITE,
+                       center=(r.centerx, r.y + 18))
+            if rw.get("tank"):
+                if "waffle" not in self._previews:
+                    self._previews["waffle"] = pygame.transform.smoothscale(
+                        render_tank_sprite(WAFFLE, skin=CANDY_SKIN_ID, turret=-0.3).subsurface((30, 60, 190, 120)),
+                        (100, 63))
+                screen.blit(self._previews["waffle"], (r.centerx - 50, r.y + 30))
+            elif rw.get("pirzums"):
+                draw_pirzum(screen, r.centerx, r.y + 58, 24)
+            elif rw.get("gold"):
+                draw_gold_ingot(screen, r.centerx, r.y + 56, size=20)
+            else:
+                pygame.draw.circle(screen, (190, 200, 215), (r.centerx, r.y + 58), 22)
+                self._text(screen, "¢", 32, (60, 65, 80), center=(r.centerx, r.y + 58))
+            lines = reward_text(rw)
+            for j, line in enumerate(lines[:3]):
+                self._text(screen, line, 19 if len(lines) > 2 else 22, (215, 232, 255),
+                           center=(r.centerx, r.y + 96 + j * 18 + (10 if len(lines) == 1 else 0)))
+            btn = pygame.Rect(r.x + 36, r.bottom - 38, r.w - 72, 30)
+            self._button(screen, btn, "Получено" if got else ("Забрать" if reached else "Закрыто"),
+                         lambda level=level: claim(level), enabled=reached and not got, color=(40, 150, 90))
+        self._button(screen, pygame.Rect(103, 612, 150, 40), "< Уровни",
+                     lambda: setattr(self, "page", self.page - 1), enabled=self.page > 0)
+        self._button(screen, pygame.Rect(1113, 612, 150, 40), "Уровни >",
+                     lambda: setattr(self, "page", self.page + 1), enabled=self.page < 9)
+        self._button(screen, pygame.Rect(583, 612, 200, 40), "Забрать всё", claim_all,
+                     enabled=lvl > len(w["claimed"]), color=(40, 150, 90), size=26)
+        self._text(screen, f"Страница {self.page + 1}/10   •   на 50 уровне: Waffenträger auf E 100 и камуфляж "
+                   "«Леденец»", 22, (255, 220, 140), center=(SCREEN_WIDTH // 2, 674))
+
+    # ---------- ежедневные награды ----------
+    def _daily(self, screen, w):
+        ready = w["daily_date"] != _today_str()
+        current = w["daily_index"] % 7 if ready else (w["daily_index"] - 1) % 7
+
+        def claim():
+            rw = DAILY_REWARDS[w["daily_index"] % 7]
+            if claim_daily(self.player_data):
+                self.save()
+                self._say("Получено: " + ", ".join(reward_text(rw)))
+
+        self._text(screen, "Ежедневные награды: заходите каждый день (пропуск не сбрасывает серию)", 26,
+                   (200, 225, 255), center=(SCREEN_WIDTH // 2, 215))
+        for i, rw in enumerate(DAILY_REWARDS):
+            r = pygame.Rect(95 + i * 170, 260, 156, 220)
+            got = i < current or (i == current and not ready)
+            _panel(screen, r, fill=(30, 70, 60, 230) if got else (16, 28, 62, 225),
+                   edge=(255, 220, 100) if i == current else (100, 150, 220), width=4 if i == current else 2)
+            self._text(screen, f"День {i + 1}", 32, WHITE, center=(r.centerx, r.y + 28))
+            if rw.get("pirzums"):
+                draw_pirzum(screen, r.centerx, r.y + 95, 28)
+            elif rw.get("gold"):
+                draw_gold_ingot(screen, r.centerx, r.y + 92, size=24)
+            else:
+                pygame.draw.circle(screen, (190, 200, 215), (r.centerx, r.y + 92), 26)
+                self._text(screen, "¢", 32, (60, 65, 80), center=(r.centerx, r.y + 92))
+            for j, line in enumerate(reward_text(rw)):
+                self._text(screen, line, 22, (220, 235, 255), center=(r.centerx, r.y + 145 + j * 22))
+            if got:
+                pygame.draw.lines(screen, (130, 255, 170), False,
+                                  [(r.centerx - 16, r.y + 195), (r.centerx - 4, r.y + 206),
+                                   (r.centerx + 18, r.y + 184)], 5)
+        self._button(screen, pygame.Rect(533, 520, 300, 56), "Забрать награду дня" if ready else "Приходите завтра",
+                     claim, enabled=ready, color=(40, 150, 90), size=32)
+
+    # ---------- сезонный магазин ----------
+    def _shop(self, screen, w):
+        pd = self.player_data
+        tank = pd.get("selected_tank", "МС-1")
+
+        def click(item):
+            kind, item_id, name, cost = item
+            owned = item_id in pd.get(_ITEM_STORE[kind][0], [])
+            if shop_click(pd, kind, item_id, cost):
+                self.save()
+                self._say(f"Танк {tank}: изменения сохранены" if owned else f"Куплено: {name}")
+            else:
+                self._say("Не хватает пирзумов")
+
+        self._text(screen, f"НОЧНАЯ ЯРМАРКА   •   надевается на выбранный танк: {tank}", 26,
+                   (255, 232, 160), center=(SCREEN_WIDTH // 2, 192))
+        for x in range(60, SCREEN_WIDTH - 40, 46):  # гирлянда над витриной
+            col = GARLAND_COLORS[(x // 46) % 5]
+            on = (x // 46 + int(time.time() * 2)) % 3
+            pygame.draw.line(screen, (30, 70, 40), (x, 206), (x + 46, 206), 2)
+            pygame.draw.circle(screen, col if on else tuple(c // 3 for c in col), (x, 212), 6)
+        for i, item in enumerate(WINTER_SHOP):
+            kind, item_id, name, cost = item
+            r = pygame.Rect(45 + (i % 4) * 322, 228 + (i // 4) * 250, 308, 236)
+            owned = item_id in pd.get(_ITEM_STORE[kind][0], [])
+            on = pd.get(_ITEM_STORE[kind][1], {}).get(tank) == item_id
+            _panel(screen, r, edge=(150, 255, 190) if on else (120, 175, 240), radius=14)
+            self._text(screen, name, 26, WHITE, center=(r.centerx, r.y + 20))
+            if kind == "emblem":
+                draw_emblem(screen, r.centerx, r.y + 103, item_id, size=34)
+            else:
+                key = (item_id, tank)
+                if key not in self._previews:
+                    sprite = render_tank_sprite(
+                        tank, skin=item_id if kind == "skin" else None,
+                        acc=item_id if kind == "accessory" else None,
+                        gun=item_id if kind == "gun" else None)
+                    crop = sprite.subsurface((40, 55, 185, 130))
+                    self._previews[key] = pygame.transform.smoothscale(crop, (222, 156))
+                screen.blit(self._previews[key], (r.centerx - 111, r.y + 30))
+            btn = pygame.Rect(r.x + 44, r.bottom - 42, r.w - 88, 34)
+            if owned:
+                self._button(screen, btn, "Снять" if on else "Надеть", lambda item=item: click(item),
+                             color=(40, 150, 90))
+            else:
+                self._button(screen, btn, f"      {cost}", lambda item=item: click(item),
+                             color=(40, 110, 190) if pd.get("pirzums", 0) >= cost else (100, 60, 80), size=26)
+                draw_pirzum(screen, btn.centerx - 22, btn.centery, 10)
+
+
+AutumnEventScreen = EventScreen
+
+
+def EventScreen(player_data, save_callback=None, on_close=None):
+    """Открывает экран того ивента, который идёт сейчас."""
+    global EVENT_START, EVENT_END
+    if get_season() == "winter":
+        return WinterEventScreen(player_data, save_callback, on_close)
+    EVENT_START, EVENT_END = (d.isoformat() for d in season_dates())
+    return AutumnEventScreen(player_data, save_callback=save_callback, on_close=on_close)
+
+
+def _sync_autumn_season(pd):
+    """Новая осень — новый батлпасс (листья, облики и эмблемы остаются)."""
+    if get_season() != "autumn":
+        return
+    year = season_year()
+    if pd.setdefault("autumn_season", year) != year:
+        pd.update({"autumn_season": year, "battlepass_level": 0, "battlepass_xp": 0,
+                   "event_days_played": 0, "last_chest_day": 0, "last_battle_date": "",
+                   "autumn_gift_claimed": False})
+
+
+# ------------------------------ ГЛАВНОЕ МЕНЮ ------------------------
+_MENU_SNOW = []
+
+
+def _menu_background(menu, screen):
+    season = get_season()
+    if season == "winter":
+        draw_night_sky(screen)
+        if not _MENU_SNOW:
+            _MENU_SNOW.append(Snowfall(240))
+        _MENU_SNOW[0].draw(screen)
+    else:  # обычное меню вне ивентов
+        for y in range(0, SCREEN_HEIGHT, 3):
+            t = y / SCREEN_HEIGHT
+            pygame.draw.rect(screen, (int(22 + 18 * t), int(30 + 30 * t), int(38 + 8 * t)),
+                             (0, y, SCREEN_WIDTH, 3))
+
+
+def _map_buttons(menu, screen, item_y, text_rect):
+    """Две кнопки возле «В БОЙ!»: тема карты (справа) и выбор карты (слева)."""
+    pd = menu._get_pd() or {}
+    theme = get_map_theme(pd)
+    btn = menu.autumn_btn_rect
+    btn.size = (44, 44)
+    btn.centery, btn.left = item_y, text_rect.right + 18
+    mb = menu.map_btn_rect
+    mb.centery, mb.right = item_y, text_rect.left - 18
+    mouse = pygame.mouse.get_pos()
+    for r, fill in ((btn, {"standard": (45, 100, 45), "autumn": (120, 70, 15), "winter": (40, 85, 150)}[theme]),
+                    (mb, (60, 60, 75))):
+        pygame.draw.rect(screen, fill, r, border_radius=8)
+        pygame.draw.rect(screen, GOLD if r.collidepoint(mouse) else (190, 200, 215), r, 2, border_radius=8)
+    cx, cy = btn.center
+    if theme == "winter":
+        draw_snowflake(screen, cx, cy, 15, width=2)
+    elif theme == "autumn":
+        _draw_small_maple(screen, cx, cy, size=13, color=(240, 150, 40))
+    else:
+        pygame.draw.polygon(screen, (120, 210, 100), [(cx, cy - 14), (cx - 12, cy + 8), (cx + 12, cy + 8)])
+        pygame.draw.rect(screen, (110, 75, 40), (cx - 2, cy + 8, 5, 7))
+    choice = pd.get("map_choice", "random")
+    cx, cy = mb.center
+    if choice == "village":
+        pygame.draw.rect(screen, (150, 150, 160), (cx - 11, cy - 2, 22, 14))
+        pygame.draw.polygon(screen, (245, 248, 255), [(cx - 15, cy - 1), (cx, cy - 15), (cx + 15, cy - 1)])
+        pygame.draw.rect(screen, (255, 205, 100), (cx - 4, cy + 3, 8, 6))
+    else:
+        t = menu.font_menu.render("?" if choice == "random" else "П", True, WHITE)
+        screen.blit(t, t.get_rect(center=mb.center))
+    for r, tip in ((btn, "Тема карты: " + dict(THEMES)[theme]),
+                   (mb, "Карта: " + dict(MAP_CHOICES).get(choice, ""))):
+        if r.collidepoint(mouse):
+            t = menu.font_small.render(tip, True, WHITE)
+            tr = t.get_rect(midtop=(r.centerx, r.bottom + 8))
+            pygame.draw.rect(screen, (0, 0, 0), tr.inflate(14, 8), border_radius=4)
+            screen.blit(t, tr)
+
+
+def _winter_event_button(menu, screen):
+    rect = menu.event_btn_rect
+    cx, cy = rect.center
+    pygame.draw.circle(screen, (60, 140, 220) if menu.event_btn_hover else (35, 90, 170), (cx, cy), 23)
+    pygame.draw.circle(screen, (220, 240, 255), (cx, cy), 23, 2)
+    draw_snowflake(screen, cx, cy, 16, width=2)
+    pd = menu._get_pd() or {}
+    n = winter_unclaimed(pd)
+    if n:
+        pygame.draw.circle(screen, (230, 50, 60), (cx + 19, cy - 17), 11)
+        t = menu.font_small.render(str(min(n, 99)), True, WHITE)
+        screen.blit(t, t.get_rect(center=(cx + 19, cy - 17)))
+    if menu.event_btn_hover:
+        t = menu.font_small.render(f"Зимний ивент  •  {pd.get('pirzums', 0)} пирзумов", True, WHITE)
+        tr = t.get_rect(midright=(rect.left - 10, cy))
+        pygame.draw.rect(screen, (0, 0, 0), tr.inflate(14, 8), border_radius=4)
+        screen.blit(t, tr)
+
+
+_base_event_button = MainMenu.render_event_button
+
+
+def _event_button_w(self, screen):
+    season = get_season()
+    if season == "winter":
+        _winter_event_button(self, screen)
+    elif season == "autumn":
+        _base_event_button(self, screen)
+
+
+MainMenu.render_event_button = _event_button_w
+
+_base_menu_init = MainMenu.__init__
+
+
+def _menu_init_w(self, *args, **kwargs):
+    self.map_btn_rect = pygame.Rect(-100, 0, 44, 44)
+    _base_menu_init(self, *args, **kwargs)
+
+
+MainMenu.__init__ = _menu_init_w
+
+_base_menu_event = MainMenu.handle_event
+
+
+def _menu_event_w(self, event):
+    self.event_btn_rect.x = SCREEN_WIDTH - 70 if get_season() else -500
+    if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP) and event.button == 1:
+        if self.map_btn_rect.collidepoint(event.pos):
+            if event.type == pygame.MOUSEBUTTONUP:
+                cycle_map_choice(self._get_pd())
+            return None
+    return _base_menu_event(self, event)
+
+
+MainMenu.handle_event = _menu_event_w
+
+# ------------------------------ КОНЕЦ БОЯ ---------------------------
+_AUTUMN_KEYS = ("maple_leaves", "battlepass_level", "battlepass_xp", "daily_tasks", "daily_tasks_date",
+                "event_days_played", "last_battle_date")
+_base_battle_end = Game.handle_battle_end
+
+
+def _battle_end_w(self):
+    season = get_season()
+    _sync_autumn_season(self.player_data)
+    saved = {k: _wcopy.deepcopy(self.player_data[k]) for k in _AUTUMN_KEYS if k in self.player_data}
+    _base_battle_end(self)
+    if season != "autumn":  # вне осени осенний прогресс не копится
+        for k in _AUTUMN_KEYS:
+            if k in saved:
+                self.player_data[k] = saved[k]
+            else:
+                self.player_data.pop(k, None)
+    if season == "winter" and self.battle and self.battle.player:
+        msgs = apply_winter_battle(self.player_data, self.battle)
+        self._gold_popup = "  •  ".join(([self._gold_popup] if self._gold_popup else []) + msgs)
+    self.save_player_data()
+
+
+Game.handle_battle_end = _battle_end_w
+
+_base_game_init = Game.__init__
+
+
+def _game_init_w(self, *args, **kwargs):
+    _base_game_init(self, *args, **kwargs)
+    _sync_autumn_season(self.player_data)
+    set_autumn(get_map_theme(self.player_data) == "autumn")
+
+
+Game.__init__ = _game_init_w
+
+# ------------------------------ ГАРАЖ -------------------------------
+def _owned_here(garage):
+    return garage.selected_tank in garage.player_data.get("owned_tanks", ["МС-1", "Kolohousenka"])
+
+
+def _icon_panel(garage, screen, y, h, title, color, entries):
+    """Компактная сетка иконок: entries = [(action, active, draw_fn | None)]."""
+    r = pygame.Rect(SCREEN_WIDTH - 310, y, 280, h)
+    _panel(screen, r, fill=(20, 22, 28, 230), edge=color, radius=4)
+    screen.blit(garage.font_small.render(title, True, color), (r.x + 10, r.y + 6))
+    for i, (action, active, draw) in enumerate(entries):
+        cell = pygame.Rect(r.x + 10 + (i % 6) * 44, r.y + 26 + (i // 6) * 40, 40, 36)
+        pygame.draw.rect(screen, (0, 0, 0), cell, border_radius=4)
+        pygame.draw.rect(screen, GOLD if active else (90, 90, 90), cell, 2 if active else 1, border_radius=4)
+        if draw is None:
+            pygame.draw.line(screen, (200, 80, 80), (cell.x + 10, cell.y + 8), (cell.right - 10, cell.bottom - 8), 3)
+            pygame.draw.line(screen, (200, 80, 80), (cell.right - 10, cell.y + 8), (cell.x + 10, cell.bottom - 8), 3)
+        else:
+            draw(screen, cell.centerx, cell.centery)
+        garage.module_buttons.append((cell, action))
+
+
+def _garage_emblems(self, screen):
+    owned = [e for e in self.player_data.get("owned_emblems", []) if e in EMBLEMS_CATALOG]
+    if not owned or not _owned_here(self):
+        return
+    cur = self.player_data.setdefault("equipped_emblems", {}).get(self.selected_tank)
+    entries = [(("emblem", None), cur is None, None)] + [
+        (("emblem", e), cur == e, lambda s, x, y, e=e: draw_emblem(s, x, y, e, size=13)) for e in owned]
+    _icon_panel(self, screen, 278, 148, "ЭМБЛЕМЫ", (200, 170, 70), entries)
+
+
+def _garage_accessories(self, screen):
+    owned = [a for a in self.player_data.get("owned_accessories", []) if a in ACCESSORIES_CATALOG]
+    guns = self.player_data.get("owned_gun_skins", [])
+    if (not owned and not guns) or not _owned_here(self):
+        return
+    cur = self.player_data.setdefault("equipped_accessories", {}).get(self.selected_tank)
+    entries = [(("accessory", None), cur is None, None)] + [
+        (("accessory", a), cur == a, lambda s, x, y, a=a: draw_accessory(s, x, y + 6, a, size=10)) for a in owned]
+    if "candy_cane" in guns:
+        on = self.player_data.get("equipped_gun_skins", {}).get(self.selected_tank) == "candy_cane"
+        entries.append((("gun_candy", not on), on,
+                        lambda s, x, y: draw_candy_gun(s, x - 20, y + 8, -0.45, 30, 8)))
+    _icon_panel(self, screen, 434, 112, "АКСЕССУАРЫ: БАШНЯ И ПУШКА", (220, 120, 120), entries)
+
+
+_SKIN_COLORS = {"ghost": (180, 200, 230), "pumpkin_paint": (230, 110, 30), "autumn_camo": (150, 105, 35),
+                "maple_paint": (210, 110, 25), "harvest": (110, 75, 45), "frost": (190, 205, 225),
+                "snow_camo": (225, 235, 248), "snowman": (250, 252, 255), "santa_puffer": (205, 28, 40),
+                "candy": (245, 245, 245)}
+
+
+def _skin_icon(sid):
+    kind = SKINS_CATALOG[sid].get("type")
+
+    def draw(s, x, y):
+        r = pygame.Rect(x - 13, y - 11, 26, 22)
+        pygame.draw.rect(s, _SKIN_COLORS.get(kind, (120, 120, 120)), r, border_radius=3)
+        if kind == "candy":
+            for k in (-8, 2, 12):
+                pygame.draw.line(s, (220, 25, 45), (x + k, y - 10), (x + k - 10, y + 9), 4)
+        elif kind == "snow_camo":
+            for dx, dy in ((-6, -3), (5, 4), (6, -6)):
+                pygame.draw.circle(s, (140, 165, 195), (x + dx, y + dy), 4)
+        elif kind == "snowman":
+            for dy in (-6, 0, 6):
+                pygame.draw.circle(s, (25, 25, 30), (x - 3, y + dy), 2)
+            pygame.draw.polygon(s, (245, 130, 20), [(x + 1, y - 3), (x + 12, y), (x + 1, y + 2)])
+        elif kind == "santa_puffer":
+            pygame.draw.line(s, (20, 20, 20), (x - 13, y + 2), (x + 12, y + 2), 4)
+            pygame.draw.rect(s, (250, 250, 255), (x - 13, y - 11, 26, 5))
+    return draw
+
+
+def _garage_skins(self, screen):
+    owned = [s for s in self.player_data.get("owned_skins", []) if s in SKINS_CATALOG]
+    if not owned or not _owned_here(self):
+        return
+    cur = self.player_data.setdefault("equipped_skins", {}).get(self.selected_tank)
+    entries = [(("skin", None), cur is None, None)] + [(("skin", s), cur == s, _skin_icon(s)) for s in owned]
+    _icon_panel(self, screen, 554, 148, "ОБЛИКИ И КАМУФЛЯЖИ", (130, 200, 255), entries)
+
+
+Garage.render_emblem_panel = _garage_emblems
+Garage.render_accessory_panel = _garage_accessories
+Garage.render_skin_panel = _garage_skins
+
+_base_module_action = Garage._handle_module_action
+
+
+def _module_action_w(self, action):
+    if isinstance(action, tuple) and action[0] == "gun_candy":
+        eq = self.player_data.setdefault("equipped_gun_skins", {})
+        if action[1]:
+            eq[self.selected_tank] = "candy_cane"
+        else:
+            eq.pop(self.selected_tank, None)
+        self.save_callback()
+        return
+    _base_module_action(self, action)
+
+
+Garage._handle_module_action = _module_action_w
+
+_base_preview = Garage.render_3d_tank
+
+
+def _garage_preview_w(self, screen, x, y):
+    pd, tank = self.player_data, self.selected_tank
+    skin = pd.get("equipped_skins", {}).get(tank)
+    acc = pd.get("equipped_accessories", {}).get(tank)
+    gun = pd.get("equipped_gun_skins", {}).get(tank)
+    winter = SKINS_CATALOG.get(skin or "", {}).get("winter")
+    if (TANK_CONFIGS[tank].get("unique_visual") not in CUSTOM_BODIES
+            and not winter and not gun and acc != "santa_hat"):
+        return _base_preview(self, screen, x, y)
+    sprite = render_tank_sprite(tank, skin=skin, acc=acc, gun=gun,
+                                emblem=pd.get("equipped_emblems", {}).get(tank), turret=-0.4,
+                                hull=math.radians(self.tank_rotation))
+    big = pygame.transform.smoothscale(sprite, (400, 400))
+    screen.blit(big, big.get_rect(center=(x, y + 20)))
+
+
+Garage.render_3d_tank = _garage_preview_w
+
+_base_can_select = Garage.can_select_tank
+
+
+def _can_select_w(self, name):
+    if TANK_CONFIGS[name].get("battlepass_only") and name not in self.player_data.get("owned_tanks", []):
+        return False
+    return _base_can_select(self, name)
+
+
+Garage.can_select_tank = _can_select_w
+
+_base_buy = Garage._buy_selected_tank
+
+
+def _buy_w(self):
+    if TANK_CONFIGS.get(self.selected_tank, {}).get("battlepass_only"):
+        return
+    _base_buy(self)
+
+
+Garage._buy_selected_tank = _buy_w
+
+_base_buy_button = Garage.render_buy_button
+
+
+def _buy_button_w(self, screen):
+    tank = self.selected_tank
+    if (TANK_CONFIGS.get(tank, {}).get("battlepass_only")
+            and tank not in self.player_data.get("owned_tanks", [])):
+        self.buy_button_rect = None
+        t = self.font_small.render("Награда 50 уровня зимнего батлпасса", True, (190, 225, 255))
+        r = t.get_rect(topright=(SCREEN_WIDTH - 30, 108))
+        pygame.draw.rect(screen, (20, 40, 80), r.inflate(20, 14), border_radius=6)
+        screen.blit(t, r)
+        return
+    _base_buy_button(self, screen)
+
+
+Garage.render_buy_button = _buy_button_w
+
+
+# ╔══════════════════════════════════════════════════════════════════╗
+# ║  ОБНОВЛЕНИЕ v4.1.0: новые танки, подбор по уровням, умные боты   ║
+# ╚══════════════════════════════════════════════════════════════════╝
+import heapq as _heapq
+
+# ------------------------------ НОВЫЕ ТАНКИ -------------------------
+MINER, DOCTOR, DOZER, TESLA = "Minenleger", "Айболит", "M5 Бульдозер", "Тесла-1"
+
+TANK_CONFIGS[MINER] = {
+    "type": TankType.LIGHT, "nation": Nation.GERMANY, "tier": 3,
+    "hp": 380, "armor": 25, "speed": 52, "rotation_speed": 46, "turret_rotation": 40,
+    "damage": 55, "penetration": 75, "reload": 3.0, "view_range": 390, "camo": 0.34,
+    "cost": 2200, "shell_types": [ShellType.AP, ShellType.HE], "crew_skills": ["camo"],
+    "description": "Минный заградитель. ПКМ — поставить мину позади себя (до 3 штук).",
+    "unique_visual": "miner", "ability": "mine", "ability_cd": 8.0, "ability_name": "Мина",
+}
+TANK_CONFIGS[DOCTOR] = {
+    "type": TankType.MEDIUM, "nation": Nation.USSR, "tier": 4,
+    "hp": 560, "armor": 45, "speed": 44, "rotation_speed": 38, "turret_rotation": 36,
+    "damage": 75, "penetration": 95, "reload": 3.6, "view_range": 390, "camo": 0.2,
+    "cost": 4800, "shell_types": [ShellType.AP, ShellType.HE], "crew_skills": ["repair"],
+    "description": "Полевая летучка. Чинит союзников рядом (+12 HP/с). ПКМ — большая "
+                   "аптечка: лечит себя и соседей, тушит пожары и чинит модули.",
+    "unique_visual": "doctor", "ability": "heal", "ability_cd": 25.0, "ability_name": "Аптечка",
+}
+TANK_CONFIGS[DOZER] = {
+    "type": TankType.HEAVY, "nation": Nation.USA, "tier": 6,
+    "hp": 1150, "armor": 100, "armor_front": 150, "armor_side": 80, "armor_rear": 60,
+    "speed": 34, "rotation_speed": 32, "turret_rotation": 26,
+    "damage": 150, "penetration": 130, "reload": 7.0, "view_range": 350, "camo": 0.05,
+    "cost": 7500, "shell_types": [ShellType.AP, ShellType.HE], "crew_skills": ["armor"],
+    "description": "Танк с отвалом. ПКМ — таран: рывок, который сносит укрытия, "
+                   "бьёт и оглушает врага при столкновении.",
+    "unique_visual": "dozer", "ability": "charge", "ability_cd": 12.0, "ability_name": "Таран",
+}
+TANK_CONFIGS[TESLA] = {
+    "type": TankType.MEDIUM, "nation": Nation.VODKA, "tier": 8,
+    "hp": 1100, "armor": 90, "turret_armor": 140, "speed": 40, "rotation_speed": 36,
+    "turret_rotation": 34, "damage": 210, "penetration": 195, "reload": 7.5,
+    "view_range": 390, "camo": 0.16, "cost": 14000,
+    "shell_types": [ShellType.AP, ShellType.APCR], "crew_skills": ["snapshot"],
+    "custom_color": (62, 72, 104),
+    "description": "Пробития бьют молнией ещё по двум врагам рядом (40% урона). "
+                   "ПКМ — электроимпульс: оглушает всех вокруг.",
+    "unique_visual": "tesla", "ability": "emp", "ability_cd": 20.0, "ability_name": "Импульс",
+}
+
+
+def _hull_and_tracks(tank, screen, x, y, color, length, width):
+    ha = tank.hull_angle
+    pts = [_local(x, y, ha, lx, ly) for lx, ly in
+           ((-length / 2, -width / 2), (length * 0.4, -width / 2), (length / 2, -width * 0.25),
+            (length / 2, width * 0.25), (length * 0.4, width / 2), (-length / 2, width / 2))]
+    pygame.draw.polygon(screen, color, pts)
+    pygame.draw.polygon(screen, BLACK, pts, 2)
+    tank.render_tracks(screen, x, y, int(length), int(width))
+
+
+def _shades(color):
+    return (tuple(max(0, c - 40) for c in color[:3]), tuple(min(255, c + 35) for c in color[:3]))
+
+
+def _render_miner(tank, screen, x, y, color):
+    s, ha = tank.size, tank.hull_angle
+    dark, light = _shades(color)
+    _hull_and_tracks(tank, screen, x, y, color, s * 2.1, s * 1.15)
+    for row in (-0.28, 0.28):  # мины в кассетах на корме
+        for col in (-0.85, -0.52):
+            p = _local(x, y, ha, s * col, s * row)
+            pygame.draw.circle(screen, (45, 50, 40), p, max(3, int(s * 0.15)))
+            pygame.draw.circle(screen, (230, 190, 50), p, 2)
+    tx, ty = _local(x, y, ha, s * 0.2, 0)
+    pygame.draw.circle(screen, dark, (tx, ty), int(s * 0.42))
+    pygame.draw.circle(screen, light, (tx, ty - 2), int(s * 0.34))
+    pygame.draw.circle(screen, BLACK, (tx, ty), int(s * 0.42), 2)
+    tank.render_gun(screen, tx, ty - 2, int(s * 1.2), 5)
+
+
+def _render_doctor(tank, screen, x, y, color):
+    s, ha, ta = tank.size, tank.hull_angle, tank.turret_angle
+    dark, light = _shades(color)
+    _hull_and_tracks(tank, screen, x, y, color, s * 2.2, s * 1.25)
+    box = [_local(x, y, ha, lx, ly) for lx, ly in
+           ((-s * 1.0, -s * 0.48), (-s * 0.3, -s * 0.48), (-s * 0.3, s * 0.48), (-s * 1.0, s * 0.48))]
+    pygame.draw.polygon(screen, (236, 240, 244), box)
+    pygame.draw.polygon(screen, BLACK, box, 2)
+    for a, b in (((-0.88, 0), (-0.42, 0)), ((-0.65, -0.23), (-0.65, 0.23))):
+        pygame.draw.line(screen, (215, 35, 45), _local(x, y, ha, s * a[0], s * a[1]),
+                         _local(x, y, ha, s * b[0], s * b[1]), max(4, int(s * 0.16)))
+    tx, ty = _local(x, y, ha, s * 0.25, 0)
+    turret = [_local(tx, ty, ta, math.cos(i * math.pi / 4) * s * 0.52, math.sin(i * math.pi / 4) * s * 0.5)
+              for i in range(8)]
+    pygame.draw.polygon(screen, light, turret)
+    pygame.draw.polygon(screen, BLACK, turret, 2)
+    tank.render_gun(screen, tx, ty - 2, int(s * 1.35), 6)
+    pygame.draw.circle(screen, (60, 220, 110), (tx, ty - 2), max(3, int(s * 0.13)))
+
+
+def _render_dozer(tank, screen, x, y, color):
+    s, ha, ta = tank.size, tank.hull_angle, tank.turret_angle
+    dark, light = _shades(color)
+    _hull_and_tracks(tank, screen, x, y, color, s * 2.3, s * 1.4)
+    for sy_ in (-0.45, 0.45):  # рычаги отвала
+        pygame.draw.line(screen, (50, 50, 52), _local(x, y, ha, s * 0.6, s * sy_),
+                         _local(x, y, ha, s * 1.38, s * sy_), 6)
+    blade = [_local(x, y, ha, s * lx, s * ly) for lx, ly in
+             ((1.32, -0.98), (1.58, -0.9), (1.5, 0), (1.58, 0.9), (1.32, 0.98), (1.3, 0))]
+    pygame.draw.polygon(screen, (232, 178, 40), blade)
+    for k in (-0.65, -0.2, 0.25, 0.7):
+        pygame.draw.line(screen, (30, 30, 30), _local(x, y, ha, s * 1.33, s * k),
+                         _local(x, y, ha, s * 1.52, s * (k + 0.18)), 4)
+    pygame.draw.polygon(screen, BLACK, blade, 2)
+    turret = [_local(x, y, ta, s * lx, s * ly) for lx, ly in
+              ((-0.62, -0.5), (0.4, -0.5), (0.58, -0.24), (0.58, 0.24), (0.4, 0.5), (-0.62, 0.5))]
+    pygame.draw.polygon(screen, dark, [(px, py + 3) for px, py in turret])
+    pygame.draw.polygon(screen, light, turret)
+    pygame.draw.polygon(screen, BLACK, turret, 2)
+    tank.render_gun(screen, x, y - 2, int(s * 1.5), 9)
+
+
+def _render_tesla(tank, screen, x, y, color):
+    s, ha, ta = tank.size, tank.hull_angle, tank.turret_angle
+    dark, light = _shades(color)
+    _hull_and_tracks(tank, screen, x, y, color, s * 2.3, s * 1.3)
+    now = time.time()
+    coils = [_local(x, y, ha, -s * 0.75, s * side) for side in (-0.38, 0.38)]
+    for c in coils:
+        for r, col in ((0.24, (60, 60, 70)), (0.18, (196, 120, 60)), (0.11, (120, 70, 40)), (0.07, (150, 235, 255))):
+            pygame.draw.circle(screen, col, c, max(2, int(s * r)))
+    mid = ((coils[0][0] + coils[1][0]) / 2 + math.sin(now * 31) * 6,
+           (coils[0][1] + coils[1][1]) / 2 + math.cos(now * 23) * 6)
+    pygame.draw.lines(screen, (170, 240, 255), False, [coils[0], mid, coils[1]], 2)
+    turret = [_local(x, y, ta, s * lx, s * ly) for lx, ly in
+              ((0.62, 0), (0.25, 0.52), (-0.38, 0.4), (-0.38, -0.4), (0.25, -0.52))]
+    pygame.draw.polygon(screen, light, turret)
+    pygame.draw.polygon(screen, BLACK, turret, 2)
+    tank.render_gun(screen, x, y - 2, int(s * 1.5), 8)
+    for k in (0.75, 1.0, 1.25):  # кольца разгонителя на стволе
+        p = _local(x, y - 4, ta, s * k, 0)
+        pygame.draw.circle(screen, (90, 220, 255), p, 6, 2)
+
+
+CUSTOM_BODIES = {"waffle": _render_waffle, "miner": _render_miner, "doctor": _render_doctor,
+                 "dozer": _render_dozer, "tesla": _render_tesla}
+
+
+# ------------------------------ СПОСОБНОСТИ -------------------------
+MINE_LIMIT = 3
+HEAL_RADIUS = 220
+TESLA_CHAIN_RADIUS = 240
+EMP_RADIUS = 210
+
+
+def _register_kill(battle, killer, victim):
+    battle.ui.add_kill(killer, victim)
+    battle.particle_system.create_explosion((victim.x, victim.y), 2.0, RED)
+
+
+def _ability_damage(battle, source, victim, amount):
+    if victim.destroyed:
+        return
+    victim.take_damage(amount, source)
+    battle.ui.add_damage_indicator(int(amount), (victim.x, victim.y), False)
+    if victim.destroyed:
+        _register_kill(battle, source, victim)
+
+
+def use_ability(battle, tank):
+    """Активирует способность танка (ПКМ). True — если сработала."""
+    kind = tank.config.get("ability")
+    if not kind or tank.destroyed or getattr(tank, "ability_timer", 0) > 0:
+        return False
+    if kind == "mine":
+        mine_damage = 130 + tank.tier * 20
+        own = [m for m in battle.mines if m["owner"] is tank]
+        if len(own) >= MINE_LIMIT:
+            battle.mines.remove(own[0])
+        back = tank.size * 1.6
+        battle.mines.append({"x": tank.x - math.cos(tank.hull_angle) * back,
+                             "y": tank.y - math.sin(tank.hull_angle) * back,
+                             "team": tank.team, "owner": tank, "arm": 1.2, "damage": mine_damage})
+    elif kind == "heal":
+        for ally in battle.tanks:
+            if ally.team == tank.team and not ally.destroyed and tank.distance_to((ally.x, ally.y)) <= HEAL_RADIUS:
+                ally.hp = min(ally.max_hp, ally.hp + ally.max_hp * 0.25)
+                ally.on_fire = False
+                ally.fire_attacker = None
+                ally.damaged_modules.clear()
+        battle.pulses.append([tank.x, tank.y, HEAL_RADIUS, 0.6, (90, 235, 130)])
+    elif kind == "charge":
+        tank.charge_timer = 2.4
+        tank.rammed = set()
+    elif kind == "emp":
+        for enemy in battle.tanks:
+            if enemy.team != tank.team and not enemy.destroyed and tank.distance_to((enemy.x, enemy.y)) <= EMP_RADIUS:
+                enemy.stunned = max(enemy.stunned, 2.5)
+                enemy.reload_timer += 1.5
+                battle.bolts.append([(tank.x, tank.y), (enemy.x, enemy.y), 0.35])
+        battle.pulses.append([tank.x, tank.y, EMP_RADIUS, 0.5, (110, 200, 255)])
+    tank.ability_timer = tank.config["ability_cd"]
+    return True
+
+
+def _bot_wants_ability(battle, tank):
+    kind = tank.config.get("ability")
+    enemies = [t for t in battle.tanks if t.team != tank.team and not t.destroyed]
+    if not enemies:
+        return False
+    near = min(tank.distance_to((t.x, t.y)) for t in enemies)
+    if kind == "mine":
+        return near < 480 and not any(m["owner"] is tank and math.hypot(m["x"] - tank.x, m["y"] - tank.y) < 150
+                                      for m in battle.mines)
+    if kind == "heal":
+        return any(a.team == tank.team and not a.destroyed and (a.hp < a.max_hp * 0.6 or a.on_fire)
+                   and tank.distance_to((a.x, a.y)) <= HEAL_RADIUS for a in battle.tanks)
+    if kind == "emp":
+        return near < EMP_RADIUS * 0.85
+    if kind == "charge":
+        target = getattr(tank, "ai_target", None)
+        if not target or target.destroyed or tank.distance_to((target.x, target.y)) > 260:
+            return False
+        ang = math.atan2(target.y - tank.y, target.x - tank.x)
+        return abs((ang - tank.hull_angle + math.pi) % (2 * math.pi) - math.pi) < 0.35
+    return False
+
+
+def _update_abilities(battle, dt):
+    for tank in battle.tanks:
+        tank.ability_timer = max(0.0, getattr(tank, "ability_timer", 0.0) - dt)
+        if tank.destroyed:
+            continue
+        kind = tank.config.get("ability")
+        if not kind:
+            continue
+        is_bot = not tank.is_player and not getattr(tank, "is_remote", False)
+        if is_bot and tank.ability_timer <= 0 and tank.stunned <= 0 and _bot_wants_ability(battle, tank):
+            use_ability(battle, tank)
+        if kind == "heal":
+            for ally in battle.tanks:
+                if (ally is not tank and ally.team == tank.team and not ally.destroyed
+                        and tank.distance_to((ally.x, ally.y)) <= HEAL_RADIUS):
+                    ally.hp = min(ally.max_hp, ally.hp + 12 * dt)
+        if kind == "charge" and getattr(tank, "charge_timer", 0) > 0:
+            tank.charge_timer -= dt
+            boost = tank.max_speed * 2.6
+            tank.x = max(50, min(battle.map.width - 50, tank.x + math.cos(tank.hull_angle) * boost * dt))
+            tank.y = max(50, min(battle.map.height - 50, tank.y + math.sin(tank.hull_angle) * boost * dt))
+            battle.particle_system.create_dust_cloud((tank.x, tank.y), 0.2)
+            nose = (tank.x + math.cos(tank.hull_angle) * tank.size, tank.y + math.sin(tank.hull_angle) * tank.size)
+            for o in battle.map.obstacles:
+                if (not o.destroyed and o.destructible
+                        and o.x - 6 <= nose[0] <= o.x + o.width + 6 and o.y - 6 <= nose[1] <= o.y + o.height + 6):
+                    o.take_damage(10000, particle_system=battle.particle_system, impact=nose)
+            for enemy in battle.tanks:
+                if (enemy.team != tank.team and not enemy.destroyed and id(enemy) not in tank.rammed
+                        and tank.distance_to((enemy.x, enemy.y)) < tank.size + enemy.size):
+                    tank.rammed.add(id(enemy))
+                    enemy.stunned = max(enemy.stunned, 1.5)
+                    _ability_damage(battle, tank, enemy, 260)
+                    tank.charge_timer = min(tank.charge_timer, 0.2)
+
+    for mine in battle.mines[:]:
+        mine["arm"] -= dt
+        if mine["arm"] > 0:
+            continue
+        for enemy in battle.tanks:
+            if (enemy.team != mine["team"] and not enemy.destroyed
+                    and math.hypot(enemy.x - mine["x"], enemy.y - mine["y"]) < enemy.size + 12):
+                battle.particle_system.create_explosion((mine["x"], mine["y"]), 1.1, ORANGE)
+                enemy.damage_module(ModuleType.TRACKS)
+                _ability_damage(battle, mine["owner"], enemy, mine["damage"])
+                battle.mines.remove(mine)
+                break
+
+
+def _tick_effects(battle, dt):
+    for item in battle.bolts:
+        item[2] -= dt
+    for item in battle.pulses:
+        item[3] -= dt
+    battle.bolts[:] = [b for b in battle.bolts if b[2] > 0]
+    battle.pulses[:] = [p for p in battle.pulses if p[3] > 0]
+
+
+def _render_mines(battle, screen):
+    cam, player = battle.camera_offset, battle.player
+    follow = battle._current_follow_target() or player
+    for m in battle.mines:
+        if m["team"] != player.team and math.hypot(m["x"] - follow.x, m["y"] - follow.y) > 130:
+            continue  # вражеские мины видны только вблизи
+        p = (int(m["x"] - cam[0]), int(m["y"] - cam[1]))
+        pygame.draw.circle(screen, (25, 25, 20), p, 10)
+        pygame.draw.circle(screen, (85, 95, 65), p, 7)
+        if m["arm"] <= 0 and int(time.time() * 3) % 2:
+            pygame.draw.circle(screen, (90, 255, 90) if m["team"] == player.team else (255, 60, 40), p, 3)
+
+
+def _render_energy(battle, screen):
+    cam = battle.camera_offset
+    for x, y, radius, ttl, color in battle.pulses:
+        r = int(radius * (1 - max(0, ttl) * 0.8))
+        layer = pygame.Surface((r * 2 + 4, r * 2 + 4), pygame.SRCALPHA)
+        pygame.draw.circle(layer, (*color, int(min(1, ttl * 2.5) * 190)), (r + 2, r + 2), r, 4)
+        screen.blit(layer, (x - cam[0] - r - 2, y - cam[1] - r - 2))
+    for a, b, _ttl in battle.bolts:
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        length = math.hypot(dx, dy) or 1
+        pts = []
+        for i in range(8):
+            j = 0 if i in (0, 7) else random.uniform(-14, 14)
+            pts.append((a[0] + dx * i / 7 - dy / length * j - cam[0], a[1] + dy * i / 7 + dx / length * j - cam[1]))
+        pygame.draw.lines(screen, (80, 170, 255), False, pts, 5)
+        pygame.draw.lines(screen, (235, 250, 255), False, pts, 2)
+
+
+def _render_ability_hud(battle, screen):
+    p = battle.player
+    if p.destroyed or not p.config.get("ability"):
+        return
+    font = pygame.font.Font(None, 28)
+    cd = getattr(p, "ability_timer", 0)
+    ready = cd <= 0
+    text = f"ПКМ — {p.config['ability_name']}: " + ("готово" if ready else f"{cd:.0f} с")
+    t = font.render(text, True, (160, 255, 180) if ready else (200, 200, 210))
+    r = t.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT - 118))
+    pygame.draw.rect(screen, (10, 16, 30), r.inflate(26, 12), border_radius=8)
+    pygame.draw.rect(screen, (90, 200, 130) if ready else (100, 100, 120), r.inflate(26, 12), 2, border_radius=8)
+    screen.blit(t, r)
+
+
+_base_handle_impact = Battle.handle_shell_impact
+
+
+def _handle_impact_v41(self, shell, result, data):
+    _base_handle_impact(self, shell, result, data)
+    owner = shell.owner
+    if result == "bounce" and getattr(data, "is_remote", False):
+        data.damage_blocked += shell.damage
+    if result == "penetration" and owner is not None and owner.config.get("ability") == "emp":
+        target, damage = data
+        others = sorted((t for t in self.tanks if t.team != owner.team and t is not target and not t.destroyed
+                         and math.hypot(t.x - target.x, t.y - target.y) <= TESLA_CHAIN_RADIUS),
+                        key=lambda t: math.hypot(t.x - target.x, t.y - target.y))[:2]
+        for other in others:
+            self.bolts.append([(target.x, target.y), (other.x, other.y), 0.25])
+            _ability_damage(self, owner, other, damage * 0.4)
+
+
+Battle.handle_shell_impact = _handle_impact_v41
+
+_base_battle_update = Battle.update
+
+
+def _battle_update_v41(self, dt, keys):
+    if self.battle_ended:
+        return
+    for tank in self.tanks:
+        if getattr(tank, "is_remote", False):
+            _apply_remote_actions(self, tank)
+    _update_abilities(self, dt)
+    _tick_effects(self, dt)
+    _base_battle_update(self, dt, keys)
+    # Счёт = число уничтоженных (учитывает огонь, яд, мины и молнии)
+    self.team_scores = [sum(1 for t in self.tanks if t.team == 1 and t.destroyed),
+                        sum(1 for t in self.tanks if t.team == 0 and t.destroyed)]
+
+
+Battle.update = _battle_update_v41
+
+_base_battle_event = Battle.handle_event
+
+
+def _battle_event_v41(self, event):
+    p = self.player
+    if (event.type == pygame.MOUSEBUTTONDOWN and event.button == 3 and p and not p.destroyed
+            and p.config.get("ability")):
+        use_ability(self, p)
+        return
+    _base_battle_event(self, event)
+
+
+Battle.handle_event = _battle_event_v41
+
+# --------------------------- ПОДБОР ПО УРОВНЯМ ----------------------
+MATCH_MODES = [("level", "По уровню танка"), ("any", "Любые уровни")]
+RARE_TANKS = {"Battle Cat", "Shadow Cat", "Spectral Fire", "Химера"}
+MAX_TIER = max(c["tier"] for c in TANK_CONFIGS.values())
+
+
+def match_mode(pd):
+    return "any" if (pd or {}).get("matchmaking") == "any" else "level"
+
+
+def tier_range(player_tier, mode="level"):
+    """Уровень III → противники I–VI: на 2 ниже и на 3 выше."""
+    if mode == "any":
+        return 1, MAX_TIER
+    return max(1, player_tier - 2), min(MAX_TIER, player_tier + 3)
+
+
+def _tank_pool(tier):
+    return [n for n, c in TANK_CONFIGS.items()
+            if c["tier"] == tier and n not in RARE_TANKS and not c.get("event_tank") and not c.get("shop_only")]
+
+
+def roll_team_names(player_tier, mode, size=8):
+    """Две команды с зеркальным набором уровней: (союзники без игрока, противники)."""
+    lo, hi = tier_range(player_tier, mode)
+    tiers = [t for t in range(lo, hi + 1) if _tank_pool(t)]
+    weights = [1.0 if mode == "any" else 1.0 / (1 + abs(t - player_tier) * 0.5) for t in tiers]
+    enemy_tiers = random.choices(tiers, weights=weights, k=size)
+    ally_tiers = list(enemy_tiers)
+    ally_tiers.remove(min(ally_tiers, key=lambda t: abs(t - player_tier)))
+
+    def pick(tier):
+        rare = [n for n in RARE_TANKS if TANK_CONFIGS[n]["tier"] == tier]
+        if rare and random.random() < 0.012:
+            return random.choice(rare)
+        return random.choice(_tank_pool(tier))
+
+    return [pick(t) for t in ally_tiers], [pick(t) for t in enemy_tiers]
+
+
+def _spawn_bots_v41(self):
+    mode = match_mode(self.player_data)
+    self.tier_limits = tier_range(self.player.tier, mode)
+    allies, enemies = roll_team_names(self.player.tier, mode)
+    for team, names, key in ((0, allies, "team1"), (1, enemies, "team2")):
+        spawns = self.map.spawn_points[key]
+        a, b = list(range(5)), list(range(5, len(spawns)))
+        random.shuffle(a)
+        random.shuffle(b)
+        order = [i for pair in zip(a, b) for i in pair]  # поровну на обе базы
+        order = [i for i in order if not (team == 0 and spawns[i] == (self.player.x, self.player.y))]
+        for name, idx in zip(names, order):
+            self.tanks.append(self._make_bot(name, spawns[idx][0], spawns[idx][1], team=team))
+
+
+Battle.spawn_bots = _spawn_bots_v41
+
+# ------------------------------ НАВИГАЦИЯ БОТОВ ---------------------
+NAV_CELL = 50
+
+
+def _nav_grid(game_map):
+    """Стоимость проезда по клеткам; пересчитывается после разрушений."""
+    stamp = sum(1 for o in game_map.obstacles if o.destroyed)
+    cached = getattr(game_map, "_nav_cache", None)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    cols, rows = game_map.width // NAV_CELL, game_map.height // NAV_CELL
+    terrain_cost = {TerrainType.ROAD: 0.8, TerrainType.WATER: 7.0, TerrainType.SWAMP: 4.0,
+                    TerrainType.MUD: 2.0, TerrainType.VODKA_SPILL: 2.0, TerrainType.SAND: 1.3}
+    grid = [[terrain_cost.get(game_map.terrain[r][c], 1.0) for c in range(cols)] for r in range(rows)]
+    pad = 22
+    for o in game_map.obstacles:
+        if o.destroyed or not o.blocks_movement:
+            continue
+        value = 12.0 if o.destructible else 60.0
+        for r in range(max(0, int(o.y - pad) // NAV_CELL), min(rows, int(o.y + o.height + pad) // NAV_CELL + 1)):
+            for c in range(max(0, int(o.x - pad) // NAV_CELL), min(cols, int(o.x + o.width + pad) // NAV_CELL + 1)):
+                cx, cy = c * NAV_CELL + NAV_CELL / 2, r * NAV_CELL + NAV_CELL / 2
+                if o.x - pad <= cx <= o.x + o.width + pad and o.y - pad <= cy <= o.y + o.height + pad:
+                    grid[r][c] = max(grid[r][c], value)
+    game_map._nav_cache = (stamp, grid)
+    return grid
+
+
+def _nav_clear(grid, a, b):
+    length = math.hypot(b[0] - a[0], b[1] - a[1])
+    steps = int(length // 25) + 1
+    rows, cols = len(grid), len(grid[0])
+    for i in range(1, steps + 1):
+        x, y = a[0] + (b[0] - a[0]) * i / steps, a[1] + (b[1] - a[1]) * i / steps
+        if grid[min(rows - 1, max(0, int(y) // NAV_CELL))][min(cols - 1, max(0, int(x) // NAV_CELL))] > 2.0:
+            return False
+    return True
+
+
+def find_path(game_map, start, goal, limit=1800):
+    """A* по сетке. Возвращает список точек (без стартовой)."""
+    grid = _nav_grid(game_map)
+    if _nav_clear(grid, start, goal):
+        return [goal]
+    rows, cols = len(grid), len(grid[0])
+
+    def cell(p):
+        return min(cols - 1, max(0, int(p[0]) // NAV_CELL)), min(rows - 1, max(0, int(p[1]) // NAV_CELL))
+
+    src, dst = cell(start), cell(goal)
+    dx0, dy0 = dst
+    queue = [(0.0, 0.0, src)]
+    best, parent = {src: 0.0}, {}
+    closest, closest_h = src, float("inf")
+    moves = ((1, 0, 1), (-1, 0, 1), (0, 1, 1), (0, -1, 1),
+             (1, 1, 1.414), (1, -1, 1.414), (-1, 1, 1.414), (-1, -1, 1.414))
+    while queue and limit > 0:
+        _, g, cur = _heapq.heappop(queue)
+        if g > best[cur]:
+            continue
+        limit -= 1
+        if cur == dst:
+            closest = cur
+            break
+        h = math.hypot(cur[0] - dx0, cur[1] - dy0)
+        if h < closest_h:
+            closest, closest_h = cur, h
+        for mx, my, dist in moves:
+            nx, ny = cur[0] + mx, cur[1] + my
+            if not (0 <= nx < cols and 0 <= ny < rows):
+                continue
+            ng = g + dist * grid[ny][nx]
+            if ng < best.get((nx, ny), float("inf")):
+                best[(nx, ny)] = ng
+                parent[(nx, ny)] = cur
+                _heapq.heappush(queue, (ng + math.hypot(nx - dx0, ny - dy0) * 1.1, ng, (nx, ny)))
+    path, node = [], closest
+    while node != src and node in parent:
+        path.append((node[0] * NAV_CELL + NAV_CELL / 2, node[1] * NAV_CELL + NAV_CELL / 2))
+        node = parent[node]
+    path.reverse()
+    if closest == dst and path:
+        path[-1] = goal
+    return path or [goal]
+
+
+_base_move_to_point = Tank.move_to_point
+
+
+def _move_to_point_v41(self, point, dt):
+    game_map = getattr(self, "_nav_map", None)
+    if game_map is None:
+        return _base_move_to_point(self, point, dt)
+    self._nav_used = True
+    here = (self.x, self.y)
+    final = math.hypot(point[0] - self.x, point[1] - self.y)
+    # Отход задним ходом: в бою не подставляем корму
+    if self.ai_state == "combat" and final < 300:
+        diff = (math.atan2(point[1] - self.y, point[0] - self.x) - self.hull_angle + math.pi) % (2 * math.pi) - math.pi
+        if abs(diff) > math.radians(115) and _nav_clear(_nav_grid(game_map), here, point):
+            back = (diff + 2 * math.pi) % (2 * math.pi) - math.pi  # куда довернуть корму
+            turn = min(abs(back), self.rotation_speed * dt)
+            self.hull_angle += turn if back > 0 else -turn
+            self.speed = max(self.speed - 150 * dt, -self.max_speed * 0.55)
+            return
+    now = time.time()
+    goal = getattr(self, "_nav_goal", None)
+    if (goal is None or math.hypot(goal[0] - point[0], goal[1] - point[1]) > 130
+            or now >= getattr(self, "_nav_until", 0) or not self._nav_path):
+        self._nav_goal = point
+        self._nav_path = find_path(game_map, here, point)
+        self._nav_until = now + random.uniform(1.6, 2.4)
+    path = self._nav_path
+    while len(path) > 1 and (math.hypot(path[0][0] - self.x, path[0][1] - self.y) < 45
+                             or _nav_clear(_nav_grid(game_map), here, path[1])):
+        path.pop(0)
+    target = path[0] if len(path) > 1 else point if _nav_clear(_nav_grid(game_map), here, point) else path[0]
+    _base_move_to_point(self, target, dt)
+    if final < 35:
+        self.speed *= 0.6
+
+
+Tank.move_to_point = _move_to_point_v41
+
+_base_update_ai = Tank.update_ai
+
+
+def _update_ai_v41(self, dt, game):
+    if getattr(self, "is_remote", False):
+        return _remote_control(self, dt, game)
+    game_map = game.map
+    self._nav_map = game_map
+    self._nav_used = False
+    before = (self.hull_angle, self.speed)
+    _base_update_ai(self, dt, game)
+    override = None
+    target = self.ai_target
+
+    # Выбираемся из тупика
+    self._stuck_clock = getattr(self, "_stuck_clock", 0.0) + dt
+    if self._stuck_clock >= 1.0:
+        self._stuck_clock = 0.0
+        last = getattr(self, "_stuck_pos", None)
+        moved = math.hypot(self.x - last[0], self.y - last[1]) if last else 99
+        self._stuck_pos = (self.x, self.y)
+        self._stuck_count = self._stuck_count + 1 if moved < 7 and abs(self.speed) > 4 else 0
+        if self._stuck_count >= 2:
+            self._stuck_count = 0
+            self._nav_path = None
+            self._escape_timer = 0.9
+            self._escape_side = random.choice((-1, 1))
+    if getattr(self, "_escape_timer", 0) > 0:
+        self._escape_timer -= dt
+        self.hull_angle = before[0] + self._escape_side * self.rotation_speed * dt
+        self.speed = -self.max_speed * 0.5
+        return
+
+    if self.ai_state == "combat" and target and not target.destroyed:
+        dist = self.distance_to((target.x, target.y))
+        cover = self.first_obstacle_to(target, game_map.obstacles)
+        if self.hp < self.max_hp * 0.25 and self.reload_timer > 1.5 and dist < 450:
+            # Мало прочности и пушка заряжается — отходим к своим
+            allies = [t for t in game.tanks if t is not self and t.team == self.team and not t.destroyed
+                      and math.hypot(t.x - target.x, t.y - target.y) > dist + 60]
+            if allies:
+                friend = min(allies, key=lambda t: self.distance_to((t.x, t.y)))
+                override = (friend.x, friend.y)
+            else:
+                override = (self.x * 2 - target.x, self.y * 2 - target.y)
+        elif cover is not None and not cover.destructible:
+            # Не стоим перед скалой — объезжаем до появления цели
+            override = (target.x, target.y)
+    elif self.ai_state == "patrol":
+        seen = game.team_sightings.get(self.team, {}).values()
+        spots = [s["pos"] for s in seen if not s["ref"].destroyed]
+        if spots:
+            spot = min(spots, key=self.distance_to)
+            if self.distance_to(spot) < 1300:
+                self.ai_destination = spot
+                override = spot
+
+    if override is not None:
+        self.hull_angle, self.speed = before
+        self._nav_used = False
+        margin = 120
+        self.move_to_point((max(margin, min(game_map.width - margin, override[0])),
+                            max(margin, min(game_map.height - margin, override[1]))), dt)
+
+    # Не слипаемся с союзниками в одну кучу
+    for other in game.tanks:
+        if other is not self and other.team == self.team and not other.destroyed:
+            dx, dy = self.x - other.x, self.y - other.y
+            d = math.hypot(dx, dy)
+            gap = (self.size + other.size) * 0.8
+            if 0.1 < d < gap:
+                push = 35 * dt * (1 - d / gap)
+                self.x += dx / d * push
+                self.y += dy / d * push
+
+
+Tank.update_ai = _update_ai_v41
+
+_base_tank_init_v41 = Tank.__init__
+
+
+def _tank_init_v41(self, *args, **kwargs):
+    _base_tank_init_v41(self, *args, **kwargs)
+    self.ability_timer = 0.0
+    self.charge_timer = 0.0
+    self.rammed = set()
+    self.is_remote = False
+    self._nav_map = None
+    self._nav_path = None
+    self._stuck_count = 0
+
+
+Tank.__init__ = _tank_init_v41
+
+# ------------------------------ БОЙ: ОБВЯЗКА ------------------------
+_base_battle_init_v41 = Battle.__init__
+
+
+def _battle_init_v41(self, *args, **kwargs):
+    self.mines, self.bolts, self.pulses = [], [], []
+    self.tier_limits = (1, MAX_TIER)
+    _base_battle_init_v41(self, *args, **kwargs)
+    base_hud = self.ui.render_hud
+
+    def hud(screen, *a, **kw):
+        base_hud(screen, *a, **kw)
+        _render_ability_hud(self, screen)
+        if self.battle_time < 8:
+            lo, hi = self.tier_limits
+            t = pygame.font.Font(None, 28).render(f"Уровни техники в бою: {lo}–{hi}", True, (235, 245, 255))
+            r = t.get_rect(center=(SCREEN_WIDTH // 2, 128))
+            pygame.draw.rect(screen, (15, 25, 55), r.inflate(22, 10), border_radius=8)
+            screen.blit(t, r)
+
+    self.ui.render_hud = hud
+
+
+Battle.__init__ = _battle_init_v41
+
+# ------------------------------ МЕНЮ: РЕЖИМ ПОДБОРА -----------------
+MATCH_BUTTON = pygame.Rect(SCREEN_WIDTH - 340, SCREEN_HEIGHT - 92, 320, 44)
+_base_menu_render_v41 = MainMenu.render
+
+
+def _menu_render_v41(self, screen):
+    _base_menu_render_v41(self, screen)
+    pd = self._get_pd() or {}
+    hover = MATCH_BUTTON.collidepoint(pygame.mouse.get_pos())
+    pygame.draw.rect(screen, (28, 40, 68), MATCH_BUTTON, border_radius=8)
+    pygame.draw.rect(screen, GOLD if hover else (150, 175, 210), MATCH_BUTTON, 2, border_radius=8)
+    label = "Подбор: " + dict(MATCH_MODES)[match_mode(pd)].lower()
+    t = self.font_small.render(label, True, WHITE)
+    screen.blit(t, t.get_rect(center=MATCH_BUTTON.center))
+
+
+MainMenu.render = _menu_render_v41
+
+_base_menu_event_v41 = MainMenu.handle_event
+
+
+def _menu_event_v41(self, event):
+    if (event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP) and event.button == 1
+            and MATCH_BUTTON.collidepoint(event.pos)):
+        pd = self._get_pd()
+        if event.type == pygame.MOUSEBUTTONUP and pd is not None:
+            pd["matchmaking"] = "any" if match_mode(pd) == "level" else "level"
+        return None
+    return _base_menu_event_v41(self, event)
+
+
+MainMenu.handle_event = _menu_event_v41
+
+# ------------------------- ПРОБНАЯ ВЫДАЧА НОВОГОДНЕГО ТАНКА ---------
+_base_game_init_v41 = Game.__init__
+
+
+def _game_init_v41(self, *args, **kwargs):
+    _base_game_init_v41(self, *args, **kwargs)
+    pd = self.player_data
+    if not pd.get("v41_waffle_trial"):
+        # Танк 50-го уровня зимнего батлпасса — в ангар «на пробу»
+        for key, value in (("owned_tanks", WAFFLE), ("owned_skins", CANDY_SKIN_ID)):
+            if value not in pd.setdefault(key, []):
+                pd[key].append(value)
+        pd["v41_waffle_trial"] = True
+        self.save_player_data()
+
+
+Game.__init__ = _game_init_v41
+
+PatchNotesScreen.PATCHES.insert(0, {
+    "version": "v4.1.0",
+    "date": "02.01.2027",
+    "author": "BeTFL games",
+    "items": [
+        "НОВЫЕ ТАНКИ: Minenleger (III, мины), Айболит (IV, ремонт союзников), M5 Бульдозер "
+        "(VI, таран), Тесла-1 (VIII, цепная молния). Способность — ПКМ.",
+        "ПОДБОР: бой по уровню танка (на 2 ниже и на 3 выше) или любые уровни — кнопка в меню.",
+        "БОТЫ объезжают преграды и воду, отходят задним ходом и помогают своим.",
+        "СЕТЬ переделана: хост считает бой, все видят одно и то же. Взвод и дуэль.",
+        "Мягкое ночное освещение, новая пушка-леденец, 2–4 пирзума за задание.",
+        "Waffenträger auf E 100 выдан в ангар на пробу и крутится, как все танки.",
+    ],
+})
+
+# ╔══════════════════════════════════════════════════════════════════╗
+# ║  СЕТЬ v2: хост считает весь бой, гости шлют управление           ║
+# ╚══════════════════════════════════════════════════════════════════╝
+NET_PROTO = 2
+NET_MAX_GUESTS = 3
+NET_MAX_BUFFER = 512 * 1024
+NET_KEYS = {"w": pygame.K_w, "a": pygame.K_a, "s": pygame.K_s, "d": pygame.K_d,
+            "tab": pygame.K_TAB, "1": pygame.K_1, "2": pygame.K_2, "3": pygame.K_3}
+NET_MODES = [("coop", "Взвод: вместе против ботов"), ("duel", "Дуэль: друг против друга")]
+NET_MAP_SEED = [None]
+
+_base_map_init_net = Map.__init__
+
+
+def _map_init_net(self, *args, **kwargs):
+    """Одинаковый seed → одинаковая карта на всех компьютерах."""
+    seed = NET_MAP_SEED[0]
+    if seed is None:
+        return _base_map_init_net(self, *args, **kwargs)
+    random.seed(seed)
+    try:
+        _base_map_init_net(self, *args, **kwargs)
+    finally:
+        random.seed()
+
+
+Map.__init__ = _map_init_net
+
+
+class _KeyState:
+    def __init__(self, names=()):
+        self.down = {NET_KEYS[n] for n in names if n in NET_KEYS}
+
+    def __getitem__(self, key):
+        return key in self.down
+
+
+# ---------- снаряжение гостя ----------
+_LOADOUT_PER_TANK = ("equipped_modules", "equipped_alt_gun", "equipped_skins", "equipped_accessories",
+                     "equipped_emblems", "equipped_gun_skins")
+
+
+def net_loadout(pd, tank):
+    data = {key: pd.get(key, {}).get(tank) for key in _LOADOUT_PER_TANK}
+    data["tank_upgrades"] = pd.get("tank_upgrades", {}).get(tank)
+    data["alt"] = tank in pd.get("owned_alt_guns", [])
+    return data
+
+
+def loadout_to_pd(tank, data):
+    """Проверяет присланное по сети и превращает в мини-профиль для Tank()."""
+    data = data if isinstance(data, dict) else {}
+    pd = {"owned_alt_guns": [tank] if data.get("alt") else []}
+    ups = data.get("tank_upgrades")
+    if isinstance(ups, dict):
+        pd["tank_upgrades"] = {tank: {str(k): max(0, min(MAX_UPGRADE_LEVEL, v))
+                                      for k, v in ups.items() if type(v) is int}}
+    modules = data.get("equipped_modules")
+    if isinstance(modules, list):
+        pd["equipped_modules"] = {tank: [m for m in modules if isinstance(m, str)][:8]}
+    if data.get("equipped_alt_gun") is True:
+        pd["equipped_alt_gun"] = {tank: True}
+    for key, catalog in (("equipped_skins", SKINS_CATALOG), ("equipped_accessories", ACCESSORIES_CATALOG),
+                         ("equipped_emblems", EMBLEMS_CATALOG), ("equipped_gun_skins", {"candy_cane": 1})):
+        value = data.get(key)
+        if isinstance(value, str) and value in catalog:
+            pd[key] = {tank: value}
+    return pd
+
+
+def _apply_cosmetics(tank, pd):
+    for attr, key in (("equipped_skin", "equipped_skins"), ("equipped_accessory", "equipped_accessories"),
+                      ("equipped_emblem", "equipped_emblems"), ("equipped_gun", "equipped_gun_skins")):
+        setattr(tank, attr, pd.get(key, {}).get(tank.config_name))
+
+
+_base_tank_init_net = Tank.__init__
+
+
+def _tank_init_net(self, tank_name, *args, **kwargs):
+    _base_tank_init_net(self, tank_name, *args, **kwargs)
+    self.config_name = tank_name
+    self.net_keys, self.net_aim, self.net_actions, self.net_seen = (), None, [], 0.0
+    self.killed_by = None
+
+
+Tank.__init__ = _tank_init_net
+
+_base_take_damage_net = Tank.take_damage
+
+
+def _take_damage_net(self, damage, attacker=None):
+    was = self.destroyed
+    _base_take_damage_net(self, damage, attacker)
+    if not was and self.destroyed:
+        self.killed_by = attacker
+
+
+Tank.take_damage = _take_damage_net
+
+
+def _remote_control(tank, dt, game):
+    fresh = time.time() - tank.net_seen < 1.0
+    tank.aim_override = tank.net_aim or (tank.x + math.cos(tank.turret_angle) * 100,
+                                         tank.y + math.sin(tank.turret_angle) * 100)
+    tank.handle_player_input(_KeyState(tank.net_keys if fresh else ()), dt, game)
+
+
+def _nearest_spotted(tank):
+    seen = [t for t in tank.spotted_enemies if not t.destroyed]
+    return min(seen, key=lambda t: tank.distance_to((t.x, t.y))) if seen else None
+
+
+def _apply_remote_actions(battle, tank):
+    actions, tank.net_actions = tank.net_actions, []
+    for action in actions:
+        if tank.destroyed:
+            return
+        shells = []
+        if action == "fire":
+            shells = [tank.fire()]
+        elif action == "alt" and tank.config.get("ability"):
+            use_ability(battle, tank)
+        elif action == "alt" and tank.twin_cyclic:
+            shells = tank.fire_double() or []
+        elif action in ("alt", "auto"):
+            foe = _nearest_spotted(tank)
+            if foe:
+                tank.turret_angle = math.atan2(foe.y - tank.y, foe.x - tank.x)
+        for shell in shells:
+            if shell:
+                battle.shells.append(shell)
+                battle.particle_system.create_muzzle_flash(
+                    (tank.x, tank.y), (math.cos(tank.turret_angle), math.sin(tank.turret_angle)))
+
+
+# ---------- снимок мира ----------
+def _r(v, n=1):
+    return round(float(v), n)
+
+
+def net_snapshot(battle):
+    index = {id(t): i for i, t in enumerate(battle.tanks)}
+    tanks = []
+    for t in battle.tanks:
+        tanks.append({
+            "p": [_r(t.x), _r(t.y), _r(t.hull_angle, 3), _r(t.turret_angle, 3), _r(t.speed)],
+            "hp": _r(t.hp), "d": t.destroyed, "f": t.on_fire,
+            "rl": [_r(t.reload_timer, 2), _r(t.reload_time, 2)],
+            "st": [t.kills, _r(t.damage_dealt), _r(t.damage_blocked), t.shots_fired, t.shots_hit,
+                   _r(t.distance_traveled)],
+            "fx": [_r(t.stunned, 2), _r(t.vodka_effect, 2), _r(t.poison_timer, 2), _r(t.ability_timer),
+                   _r(t.charge_timer, 2)],
+            "am": [t.current_shell_type, getattr(t, "repair_kits", 0), getattr(t, "first_aid_kits", 0),
+                   getattr(t, "fire_extinguishers", 0)],
+            "tw": [t.twin_ready, [_r(x, 2) for x in t.twin_barrel_timers]] if t.twin_cyclic else None,
+            "mod": [m.name for m in t.damaged_modules],
+            "kt": [k.name for k in t.killed_types],
+            "by": index.get(id(t.killed_by)),
+        })
+    shells = []
+    for s in battle.shells:
+        if not hasattr(s, "net_id"):
+            battle.net_shell_counter += 1
+            s.net_id = battle.net_shell_counter
+        shells.append([s.net_id, _r(s.pos[0]), _r(s.pos[1]), _r(s.vel[0]), _r(s.vel[1]), s.shell_type.name,
+                       index.get(id(s.owner), 0), bool(getattr(s, "is_pumpkin_shell", False))])
+    return {
+        "type": "snap", "time": _r(battle.battle_time, 2), "ended": battle.battle_ended,
+        "winner": battle.winner, "score": list(battle.team_scores), "tanks": tanks, "shells": shells,
+        "broken": [i for i, o in enumerate(battle.map.obstacles) if o.destroyed],
+        "mines": [[_r(m["x"]), _r(m["y"]), m["team"], _r(m["arm"])] for m in battle.mines],
+        "bolts": [[list(a), list(b), _r(ttl, 2)] for a, b, ttl in battle.bolts],
+        "pulses": [[_r(x), _r(y), r, _r(ttl, 2), list(c)] for x, y, r, ttl, c in battle.pulses],
+    }
+
+
+class GuestWorld:
+    """На стороне гостя бой не считается — только показывается снимок хоста."""
+
+    def __init__(self, battle, flip):
+        self.battle, self.flip = battle, flip
+        self.targets = None
+        self.shells = {}
+
+    def _team(self, team):
+        return 1 - team if self.flip else team
+
+    def apply(self, snap):
+        b = self.battle
+        first = self.targets is None
+        self.targets = [t["p"] for t in snap["tanks"]]
+        b.battle_time = snap["time"]
+        for tank, data in zip(b.tanks, snap["tanks"]):
+            lost = tank.hp - data["hp"]
+            tank.hp = data["hp"]
+            if lost >= 5 and not first:
+                b.ui.add_damage_indicator(int(lost), (tank.x, tank.y), False)
+                b.particle_system.create_explosion((tank.x, tank.y), 0.5, ORANGE)
+                if tank is b.player:
+                    b.camera_shake = 12
+            if data["d"] and not tank.destroyed:
+                tank.destroyed = True
+                b.particle_system.create_explosion((tank.x, tank.y), 2.0, RED)
+                if data["by"] is not None:
+                    b.ui.add_kill(b.tanks[data["by"]], tank)
+            tank.on_fire = data["f"]
+            tank.reload_timer, tank.reload_time = data["rl"]
+            (tank.kills, tank.damage_dealt, tank.damage_blocked, tank.shots_fired, tank.shots_hit,
+             tank.distance_traveled) = data["st"]
+            tank.stunned, tank.vodka_effect, tank.poison_timer, tank.ability_timer, tank.charge_timer = data["fx"]
+            (tank.current_shell_type, tank.repair_kits, tank.first_aid_kits,
+             tank.fire_extinguishers) = data["am"]
+            if data["tw"]:
+                tank.twin_ready, tank.twin_barrel_timers = data["tw"]
+            tank.damaged_modules = {ModuleType[n] for n in data["mod"]}
+            tank.killed_types = [TankType[n] for n in data["kt"]]
+            if first:
+                tank.x, tank.y, tank.hull_angle, tank.turret_angle, tank.speed = data["p"]
+
+        seen = set()
+        for sid, x, y, vx, vy, kind, owner, pumpkin in snap["shells"]:
+            seen.add(sid)
+            shell = self.shells.get(sid)
+            if shell is None:
+                shooter = b.tanks[owner]
+                length = math.hypot(vx, vy) or 1.0
+                shell = self.shells[sid] = Shell(shooter, (x, y), (vx / length, vy / length), ShellType[kind])
+                shell.is_pumpkin_shell = pumpkin
+                if shooter.equipped_gun == "candy_cane":
+                    shell.color = (150, 215, 255)
+                if not first:
+                    b.particle_system.create_muzzle_flash((shooter.x, shooter.y), shell.direction)
+            shell.pos, shell.vel = [x, y], [vx, vy]
+        for sid in [s for s in self.shells if s not in seen]:
+            gone = self.shells.pop(sid)
+            b.particle_system.create_hit_sparks(gone.pos, (-gone.vel[0], -gone.vel[1]))
+        b.shells = list(self.shells.values())
+
+        for i in snap["broken"]:
+            obstacle = b.map.obstacles[i]
+            if not obstacle.destroyed:
+                obstacle.take_damage(10 ** 9, particle_system=b.particle_system)
+        b.mines = [{"x": x, "y": y, "team": self._team(team), "arm": arm, "owner": None, "damage": 0}
+                   for x, y, team, arm in snap["mines"]]
+        b.bolts = [[tuple(a), tuple(c), ttl] for a, c, ttl in snap["bolts"]]
+        b.pulses = [[x, y, r, ttl, tuple(c)] for x, y, r, ttl, c in snap["pulses"]]
+        score = snap["score"]
+        b.team_scores = score[::-1] if self.flip else score
+        if snap["ended"]:
+            winner = snap["winner"]
+            b.winner = winner if winner in (None, -1) else self._team(winner)
+            b.battle_ended = True
+
+    def update(self, dt, keys):
+        b = self.battle
+        if b.battle_ended:
+            return
+        blend = min(1.0, dt * 16)
+        for tank, target in zip(b.tanks, self.targets or []):
+            x, y, hull, turret, speed = target
+            tank.x += (x - tank.x) * blend
+            tank.y += (y - tank.y) * blend
+            for attr, goal in (("hull_angle", hull), ("turret_angle", turret)):
+                cur = getattr(tank, attr)
+                diff = (goal - cur + math.pi) % (2 * math.pi) - math.pi
+                setattr(tank, attr, cur + diff * blend)
+            tank.speed = speed
+            if tank.destroyed:
+                continue
+            tank.track_offset += speed * dt
+            tank.track_timer += dt
+            if tank.track_timer > 0.1 and abs(speed) > 10:
+                tank.track_timer = 0
+                for pos in tank.get_track_positions():
+                    b.particle_system.create_track_marks(pos)
+            if tank.on_fire:
+                b.particle_system.create_fire((tank.x, tank.y))
+        for shell in b.shells:
+            shell.pos[0] += shell.vel[0] * dt
+            shell.pos[1] += shell.vel[1] * dt
+            shell.trail_positions.append(list(shell.pos))
+            del shell.trail_positions[:-15]
+        _tick_effects(b, dt)
+        b.particle_system.update(dt)
+        b.ui.update(dt)
+        for obstacle in b.map.obstacles:
+            if obstacle.destroyed:
+                obstacle.update_debris(dt)
+        b.update_spotting()
+        b.update_camera(dt)
+        if not b.player.destroyed:
+            b.check_achievements()
+
+
+# ---------- создание сетевого боя ----------
+def host_build_battle(pd, guests, mode):
+    """guests: [{session, name, tank, loadout}] → бой + сообщения 'start' для гостей."""
+    seed = random.randrange(1, 2 ** 31)
+    NET_MAP_SEED[0] = seed
+    try:
+        battle = Battle(BattleMode.RANDOM, pd["selected_tank"], player_data=pd)
+    finally:
+        NET_MAP_SEED[0] = None
+    battle.net_shell_counter = 0
+    for n, guest in enumerate(guests):
+        team = 1 if mode == "duel" and n % 2 == 0 else 0
+        tank_name = guest["tank"]
+        bots = [t for t in battle.tanks if t.team == team and not t.is_player and not t.is_remote]
+        victim = min(bots, key=lambda t: abs(t.tier - TANK_CONFIGS[tank_name]["tier"]))
+        mini = loadout_to_pd(tank_name, guest["loadout"])
+        tank = Tank(tank_name, victim.x, victim.y, team=team, is_player=False, player_data=mini)
+        _apply_cosmetics(tank, mini)
+        tank.is_remote = True
+        tank.name = guest["name"]
+        battle.tanks[battle.tanks.index(victim)] = tank
+        guest["tank_obj"] = tank
+    battle._orient_tanks_to_enemy()
+
+    nick = pd.get("profile", {}).get("nick", "Хост")
+    roster = []
+    for t in battle.tanks:
+        roster.append({
+            "tank": t.config_name, "name": nick if t is battle.player else t.name, "team": t.team,
+            "x": t.x, "y": t.y, "hull": t.hull_angle, "turret": t.turret_angle, "max_hp": t.max_hp,
+            "cosmetics": {"equipped_skins": t.equipped_skin, "equipped_accessories": t.equipped_accessory,
+                          "equipped_emblems": t.equipped_emblem, "equipped_gun_skins": t.equipped_gun},
+        })
+    world = {"map": battle.map.name, "seed": seed, "theme": get_map_theme(pd),
+             "autumn": is_autumn(), "night": battle.map.night, "snow": battle.snow is not None,
+             "tiers": list(battle.tier_limits), "roster": roster}
+    for guest in guests:
+        guest["session"].send(dict(world, type="start", you=battle.tanks.index(guest["tank_obj"])))
+    return battle
+
+
+def guest_build_battle(pd, start):
+    me = start["you"]
+    mine = start["roster"][me]
+    local = dict(pd, map_theme=start["theme"], map_choice="field")
+    NET_MAP_SEED[0] = start["seed"]
+    try:
+        battle = Battle(BattleMode.RANDOM, mine["tank"], map_name=start["map"], player_data=local,
+                        autumn=start["autumn"])
+    finally:
+        NET_MAP_SEED[0] = None
+    set_autumn(start["theme"] == "autumn")
+    battle.player_data = pd
+    battle.map.night = start["night"]
+    battle.snow = Snowfall(260) if start["snow"] else None
+    battle.tier_limits = tuple(start["tiers"])
+    flip = mine["team"] == 1
+    tanks = []
+    for i, entry in enumerate(start["roster"]):
+        tank = Tank(entry["tank"], entry["x"], entry["y"], team=1 - entry["team"] if flip else entry["team"],
+                    is_player=i == me, player_data=pd if i == me else None)
+        tank.hull_angle, tank.turret_angle = entry["hull"], entry["turret"]
+        tank.max_hp = tank.hp = entry["max_hp"]
+        cosmetics = {k: {tank.config_name: v} for k, v in entry["cosmetics"].items() if v}
+        _apply_cosmetics(tank, cosmetics)
+        if i != me:
+            tank.name = entry["name"]
+        tanks.append(tank)
+    battle.tanks, battle.player = tanks, tanks[me]
+    _CANDY_TANKS[:] = [t for t in tanks if t.equipped_gun == "candy_cane"]
+    world = GuestWorld(battle, flip)
+    battle.update = world.update
+    return battle, world
+
+
+# ---------- экран сетевой игры ----------
+_ClassicLanScreen = LanLobbyScreen
+
+
+class NetLobbyScreen:
+    def __init__(self, player_data, on_back=None, start_battle_callback=None, player_name="Игрок", auto=None):
+        self.player_data = player_data
+        self.on_back = on_back or (lambda: None)
+        self.start_battle_callback = start_battle_callback or (lambda **kw: None)
+        self.player_name = player_name
+        self.mode = None
+        self.battle_mode = "coop"
+        self.listener = None
+        self.pending = []      # подключились, но ещё не представились
+        self.guests = []
+        self.session = None    # соединение гостя с хостом
+        self.token = None
+        self.expect = 0
+        self.wait = 0.0
+        self.connect_ip = "192.168."
+        self.status, self.status_color = "Создайте бой или подключитесь к другу", LIGHT_GRAY
+        self.buttons = []
+        if auto and auto.get("role") == "host":
+            self.battle_mode, self.expect, self.token = auto["mode"], auto["expect"], auto["token"]
+            self.wait = 15.0
+            self.start_host()
+        elif auto:
+            self.token = auto["token"]
+            self.connect(auto["ip"], auto["port"])
+            if self.session is None:
+                self.connect("127.0.0.1", auto["port"])
+
+    def _say(self, text, color=LIGHT_GRAY):
+        self.status, self.status_color = text, color
+
+    def start_host(self):
+        try:
+            self.listener = LanHostListener(LAN_PORT)
+            self.listener.server_sock.listen(NET_MAX_GUESTS)
+            self.mode = "host"
+            self._say("Ожидаем игроков…", GOLD)
+        except OSError as e:
+            self.listener = None
+            self._say(f"Не удалось создать бой: {e}", RED)
+
+    def connect(self, host, port=LAN_PORT):
+        session = LanSession()
+        try:
+            session.connect(host, port, timeout=4.0)
+        except (OSError, ValueError) as e:
+            session.close()
+            self.mode = "join"
+            self._say(f"Не удалось подключиться: {e}", RED)
+            return
+        tank = self.player_data.get("selected_tank", "МС-1")
+        session.send({"type": "hello", "proto": NET_PROTO, "name": self.player_name, "tank": tank,
+                      "token": self.token, "loadout": net_loadout(self.player_data, tank)})
+        self.session, self.mode = session, "client"
+        self._say("Подключено! Ждём, когда хост начнёт бой…", GREEN)
+
+    def _join_from_input(self):
+        text = self.connect_ip.strip()
+        host, _, port = text.partition(":")
+        if not host:
+            return self._say("Введите IP-адрес хоста", RED)
+        self.connect(host, int(port) if port.isdigit() else LAN_PORT)
+
+    def _shutdown(self):
+        for s in [self.session] + self.pending + [g["session"] for g in self.guests]:
+            if s:
+                s.close()
+        if self.listener:
+            self.listener.close()
+        self.session = self.listener = None
+        self.pending, self.guests = [], []
+
+    def _launch(self):
+        guests, self.guests = self.guests, []
+        for s in self.pending:
+            s.close()
+        self.pending = []
+        self.listener.close()
+        self.listener = None
+        self.start_battle_callback(role="host", guests=guests, mode=self.battle_mode)
+
+    def handle_event(self, event):
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                self._shutdown()
+                self.on_back()
+            elif self.mode == "join":
+                if event.key == pygame.K_RETURN:
+                    self._join_from_input()
+                elif event.key == pygame.K_BACKSPACE:
+                    self.connect_ip = self.connect_ip[:-1]
+                elif event.unicode and len(self.connect_ip) < 40 and (event.unicode.isalnum() or event.unicode in ".:-"):
+                    self.connect_ip += event.unicode
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for rect, action in list(self.buttons):
+                if rect.collidepoint(event.pos):
+                    action()
+                    break
+
+    def update(self, dt):
+        if self.mode == "host" and self.listener:
+            try:
+                conn, addr = self.listener.server_sock.accept()
+                if len(self.pending) + len(self.guests) < NET_MAX_GUESTS:
+                    session = LanSession()
+                    session.attach_connected_socket(conn, addr)
+                    self.pending.append(session)
+                else:
+                    conn.close()
+            except OSError:
+                pass
+            for session in self.pending[:]:
+                for msg in session.pump():
+                    ok = (isinstance(msg, dict) and msg.get("type") == "hello" and msg.get("proto") == NET_PROTO
+                          and isinstance(msg.get("tank"), str) and msg["tank"] in TANK_CONFIGS
+                          and (self.token is None or msg.get("token") == self.token))
+                    self.pending.remove(session)
+                    if ok:
+                        self.guests.append({"session": session, "tank": msg["tank"],
+                                            "name": str(msg.get("name") or "Гость")[:18],
+                                            "loadout": msg.get("loadout")})
+                    else:
+                        session.close()
+                    break
+            for guest in self.guests[:]:
+                guest["session"].pump()
+                if not guest["session"].running:
+                    self.guests.remove(guest)
+            if self.expect:
+                self.wait -= dt
+                if len(self.guests) >= self.expect or self.wait <= 0:
+                    self.expect = 0
+                    self._launch()
+        elif self.mode == "client" and self.session:
+            for msg in self.session.pump():
+                if isinstance(msg, dict) and msg.get("type") == "start":
+                    session, self.session = self.session, None
+                    self.start_battle_callback(role="client", session=session, start=msg)
+                    return
+            if not self.session.running:
+                self.session = None
+                self.mode = "join"
+                self._say("Хост закрыл соединение", RED)
+
+    def _button(self, screen, x, y, w, text, action, color=(45, 95, 160)):
+        rect = pygame.Rect(x, y, w, 48)
+        hover = rect.collidepoint(pygame.mouse.get_pos())
+        pygame.draw.rect(screen, tuple(min(255, c + 30) for c in color) if hover else color, rect, border_radius=9)
+        pygame.draw.rect(screen, (190, 215, 245), rect, 2, border_radius=9)
+        t = pygame.font.Font(None, 30).render(text, True, WHITE)
+        screen.blit(t, t.get_rect(center=rect.center))
+        self.buttons.append((rect, action))
+
+    def _line(self, screen, text, y, size=28, color=WHITE):
+        t = pygame.font.Font(None, size).render(text, True, color)
+        screen.blit(t, t.get_rect(center=(SCREEN_WIDTH // 2, y)))
+
+    def render(self, screen):
+        screen.fill((20, 28, 44))
+        self.buttons = []
+        cx = SCREEN_WIDTH // 2
+
+        def back():
+            self._shutdown()
+            self.on_back()
+
+        self._button(screen, 30, 30, 140, "Назад", back, (80, 60, 60))
+        self._line(screen, "ИГРА ПО СЕТИ", 70, 60, GOLD)
+        self._line(screen, f"Ваш танк: {self.player_data.get('selected_tank', 'МС-1')}", 118, 28, LIGHT_GRAY)
+        if self.mode is None:
+            self._button(screen, cx - 260, 240, 240, "Создать бой", self.start_host)
+            self._button(screen, cx + 20, 240, 240, "Подключиться", lambda: setattr(self, "mode", "join"))
+        elif self.mode == "host" and self.listener:
+            address = f"{self.listener.local_ip()}:{self.listener.port}"
+            self._line(screen, f"Адрес для друзей: {address}", 175, 40)
+            self._button(screen, cx - 120, 205, 240, "Копировать адрес",
+                         lambda: _ClassicLanScreen._copy_to_clipboard(address))
+
+            def toggle():
+                self.battle_mode = "duel" if self.battle_mode == "coop" else "coop"
+
+            self._button(screen, cx - 220, 270, 440, dict(NET_MODES)[self.battle_mode], toggle, (100, 75, 30))
+            self._line(screen, f"Игроки ({len(self.guests) + 1}/{NET_MAX_GUESTS + 1}):", 350, 32, GOLD)
+            names = [f"{self.player_name} (вы)"] + [f"{g['name']} — {g['tank']}" for g in self.guests]
+            for i, name in enumerate(names):
+                self._line(screen, name, 385 + i * 32)
+            if self.guests:
+                self._button(screen, cx - 130, 540, 260, "Начать бой", self._launch, (40, 130, 60))
+        elif self.mode == "join":
+            box = pygame.Rect(cx - 210, 220, 420, 48)
+            pygame.draw.rect(screen, (8, 12, 24), box, border_radius=8)
+            pygame.draw.rect(screen, GOLD, box, 2, border_radius=8)
+            self._line(screen, self.connect_ip + "|", box.centery, 36)
+            self._line(screen, "Введите адрес хоста (IP или IP:порт) и нажмите Enter", 195, 26, LIGHT_GRAY)
+            self._button(screen, cx - 120, 290, 240, "Подключиться", self._join_from_input)
+        self._line(screen, self.status, 630, 30, self.status_color)
+        self._line(screen, "Одна сеть Wi-Fi/кабель. Через интернет — VPN-сеть (Radmin, Hamachi, ZeroTier) "
+                           "или проброс порта.", SCREEN_HEIGHT - 40, 22, (150, 165, 190))
+
+
+LanLobbyScreen = NetLobbyScreen
+
+
+# ---------- интеграция с игрой ----------
+def _game_open_net(self, auto=None):
+    self.lan_screen = NetLobbyScreen(
+        self.player_data, on_back=lambda: setattr(self, "state", GameState.MAIN_MENU),
+        start_battle_callback=self._start_lan_battle,
+        player_name=self.player_data["profile"].get("nick", "Игрок"), auto=auto)
+    self.state = GameState.LAN_LOBBY
+
+
+def _game_start_lan(self, role, guests=None, mode="coop", session=None, start=None):
+    self.lan_role, self.lan_session, self._net_timer = role, session, 0.0
+    if role == "host":
+        self.net_guests = guests or []
+        self.battle = host_build_battle(self.player_data, self.net_guests, mode)
+    else:
+        self.net_guests = []
+        self.battle, self.net_world = guest_build_battle(self.player_data, start)
+        base_event = self.battle.handle_event
+
+        def guest_event(event):
+            if self.battle.player.destroyed:
+                return base_event(event)  # переключение наблюдаемого
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button in (1, 2, 3):
+                session.send({"type": "action", "a": {1: "fire", 2: "auto", 3: "alt"}[event.button]})
+                if event.button == 1 and self.battle.player.reload_timer <= 0:
+                    self.battle.camera_shake = 8
+
+        self.battle.handle_event = guest_event
+    self.state = GameState.LAN_BATTLE
+    if is_music_enabled():
+        play_battle_music(volume=get_music_volume())
+
+
+def _game_update_lan(self, dt):
+    self._net_timer += dt
+    if self.lan_role == "host":
+        for guest in self.net_guests:
+            tank, session = guest["tank_obj"], guest["session"]
+            for msg in session.pump():
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get("type") == "input":
+                    keys, aim = msg.get("keys"), msg.get("aim")
+                    tank.net_keys = [k for k in keys if isinstance(k, str)] if isinstance(keys, list) else []
+                    if (isinstance(aim, list) and len(aim) == 2
+                            and all(isinstance(v, (int, float)) and abs(v) < 1e5 for v in aim)):
+                        tank.net_aim = (aim[0], aim[1])
+                    tank.net_seen = time.time()
+                elif msg.get("type") == "action" and len(tank.net_actions) < 4:
+                    if msg.get("a") in ("fire", "alt", "auto"):
+                        tank.net_actions.append(msg["a"])
+            if not session.running and tank.is_remote:
+                tank.is_remote = False  # танк ушедшего игрока подхватывает бот
+                self.battle.ui.add_message(f"{guest['name']} отключился — за него играет бот", YELLOW)
+        ended = self.battle.battle_ended
+        if self._net_timer >= 1.0 / 30 or ended:
+            self._net_timer = 0.0
+            snap = net_snapshot(self.battle)
+            for guest in self.net_guests:
+                session = guest["session"]
+                if session.running and (ended or len(session._send_buffer) < 64 * 1024):
+                    session.send(snap)
+                    session.pump_send()
+        return
+
+    session = self.lan_session
+    latest = None
+    for msg in session.pump():
+        if isinstance(msg, dict) and msg.get("type") == "snap":
+            latest = msg
+            if msg.get("ended"):
+                break
+    if latest:
+        try:
+            self.net_world.apply(latest)
+        except (KeyError, IndexError, ValueError, TypeError):
+            session.close()
+    if self._net_timer >= 1.0 / 30:
+        self._net_timer = 0.0
+        playing = self.state == GameState.LAN_BATTLE
+        pressed = pygame.key.get_pressed()
+        mx, my = pygame.mouse.get_pos()
+        message = {"type": "input", "keys": [n for n, k in NET_KEYS.items() if playing and pressed[k]]}
+        if playing:
+            message["aim"] = [mx + self.battle.camera_offset[0], my + self.battle.camera_offset[1]]
+        session.send(message)
+    if not session.running and not self.battle.battle_ended:
+        stop_battle_music()
+        self._close_lan()
+        _game_open_net(self)
+        self.lan_screen._say("Связь с хостом потеряна — бой прерван", RED)
+
+
+def _game_close_lan(self):
+    for guest in getattr(self, "net_guests", []):
+        guest["session"].flush_and_close()
+    self.net_guests = []
+    if getattr(self, "lan_session", None) is not None:
+        self.lan_session.close()
+    self.lan_session = None
+    self.lan_role = None
+
+
+def _session_pump_send(self):
+    with self._lock:
+        if self._send_buffer:
+            try:
+                sent = self.sock.send(self._send_buffer)
+                self._send_buffer = self._send_buffer[sent:]
+            except BlockingIOError:
+                pass
+            except OSError:
+                self.running = False
+
+
+def _session_flush_and_close(self):
+    try:
+        with self._lock:
+            if self.running and self._send_buffer:
+                self.sock.settimeout(1.0)
+                self.sock.sendall(self._send_buffer)
+                self._send_buffer = b""
+    except OSError:
+        pass
+    self.close()
+
+
+def _session_recv_loop(self):
+    while self.running:
+        try:
+            if not select.select([self.sock], [], [], 0.2)[0]:
+                continue
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                break
+            self._recv_buffer += chunk
+            if len(self._recv_buffer) > NET_MAX_BUFFER:
+                break
+            *lines, self._recv_buffer = self._recv_buffer.split(b"\n")
+            parsed = []
+            for line in lines:
+                try:
+                    parsed.append(json.loads(line.decode("utf-8")))
+                except (ValueError, RecursionError):
+                    pass
+            with self._lock:
+                self.messages.extend(parsed)
+        except BlockingIOError:
+            continue
+        except (OSError, ValueError):
+            break
+    self.running = False
+
+
+LanSession.pump_send = _session_pump_send
+LanSession.flush_and_close = _session_flush_and_close
+LanSession._recv_loop = _session_recv_loop
+Game._start_lan_battle = _game_start_lan
+Game._update_lan = _game_update_lan
+Game._close_lan = _game_close_lan
+
+
+def _game_lobby_battle(self, lobby):
+    """Лобби друзей: хост лобби поднимает сервер, остальные подключаются сами."""
+    my_id = self.player_data["profile"]["id"]
+    if lobby.get("host_id") == my_id:
+        token = "%016x" % random.getrandbits(64)
+        _game_open_net(self, {"role": "host", "token": token, "expect": len(lobby["members"]) - 1,
+                              "mode": "duel" if lobby["mode"] == "duel" else "coop"})
+        if self.lan_screen.listener:
+            with _MP_LOCK:
+                lobbies = load_lobbies(self._save_file)
+                if lobby["id"] in lobbies:
+                    lobbies[lobby["id"]]["net"] = {"ip": self.lan_screen.listener.local_ip(),
+                                                   "port": LAN_PORT, "token": token}
+                    save_lobbies(self._save_file, lobbies)
+            self._active_lobby_id = lobby["id"]
+    else:
+        net = lobby.get("net") or {}
+        _game_open_net(self, {"role": "client", "ip": net.get("ip", "127.0.0.1"),
+                              "port": net.get("port", LAN_PORT), "token": net.get("token")})
+
+
+Game._start_lobby_battle = _game_lobby_battle
+
+_base_game_update_net = Game.update
+
+
+def _game_update_net(self, dt):
+    _base_game_update_net(self, dt)
+    # Сетевой бой не останавливается паузой: у других игроков он идёт дальше
+    if (self.state in (GameState.PAUSE, GameState.SETTINGS) and getattr(self, "lan_role", None)
+            and getattr(self, "_prev_battle_state", None) == GameState.LAN_BATTLE):
+        self.battle.update(dt, _KeyState())
+        self._update_lan(dt)
+        if self.state in (GameState.PAUSE, GameState.SETTINGS) and self.battle.battle_ended:
+            self.handle_battle_end()
+            self._close_lan()
+
+
+Game.update = _game_update_net
+
+_base_end_battle_net = Game.end_battle
+
+
+def _game_end_battle_net(self, *args, **kwargs):
+    self._close_lan()
+    return _base_end_battle_net(self, *args, **kwargs)
+
+
+Game.end_battle = _game_end_battle_net
 
 
 # ======================== ТОЧКА ВХОДА ========================
